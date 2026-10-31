@@ -15,6 +15,7 @@ pew = "pew:main"
 pes = "pew:main"
 per = "pew:main"
 pez = "pew:main"
+pewp = "pew:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

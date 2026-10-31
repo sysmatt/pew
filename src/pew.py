@@ -41,7 +41,8 @@ PROG = "pew"
 # Installed under one of these names (pipx entry point or a symlink to
 # ./pew), pew behaves as if these words had been typed first:
 # `pes alpha` is `pew shell alpha`. Keyed on basename(argv[0]).
-PROG_ALIASES = {"pes": ["shell"], "per": ["run"], "pez": ["run", "-P", "-Z"]}
+PROG_ALIASES = {"pes": ["shell"], "per": ["run"], "pez": ["run", "-P", "-Z"],
+                "pewp": ["ping"]}
 
 # Aliases that also turn on --color/--pretty/--tty, softly: like ~/.pewrc's
 # color=yes/pretty=yes/tty=yes rather than a literal flag, so --follow/
@@ -1644,26 +1645,50 @@ def effective_owner_group_mode(local_file, opts):
     return owner, group, mode
 
 
+def fixup_script(target, local_file, opts):
+    """The remote chown + chmod after a transfer. When target turns out to
+    be an existing directory, rsync (like cp) put the file inside it, so
+    that's what gets fixed up, never the directory itself. The path it
+    settled on is echoed back for the warnings."""
+    owner, group, mode = effective_owner_group_mode(local_file, opts)
+    return (
+        f"t={shlex.quote(target)}; "
+        f"[ -d \"$t\" ] && t=\"$t\"/{shlex.quote(os.path.basename(local_file))}; "
+        f"chown {shlex.quote(f'{owner}:{group}')} \"$t\" >/dev/null 2>&1; CHOWN_RC=$?; "
+        f"chmod {mode:o} \"$t\"; CHMOD_RC=$?; "
+        f"echo PEW_FIXUP CHOWN_RC=$CHOWN_RC CHMOD_RC=$CHMOD_RC TARGET=\"$t\""
+    )
+
+
 def fixup_ownership(host, target, local_file, opts):
     owner, group, mode = effective_owner_group_mode(local_file, opts)
-    q = shlex.quote(target)
-    remote_script = (
-        f"chown {owner}:{group} {q} >/dev/null 2>&1; CHOWN_RC=$?; "
-        f"chmod {mode:o} {q}; CHMOD_RC=$?; "
-        f"echo PEW_FIXUP CHOWN_RC=$CHOWN_RC CHMOD_RC=$CHMOD_RC"
-    )
-    fixup_argv = ssh_argv(host, opts) + [remote_script]
+    fixup_argv = ssh_argv(host, opts) + [fixup_script(target, local_file, opts)]
     debug_cmd(fixup_argv)
     proc = subprocess.run(fixup_argv, capture_output=True, text=True)
-    chown_rc = None
+    fields = None
     for line in proc.stdout.splitlines():
-        if line.startswith("PEW_FIXUP"):
-            for field in line.split():
-                if field.startswith("CHOWN_RC="):
-                    chown_rc = int(field.split("=", 1)[1])
-    if chown_rc:
+        if line.startswith("PEW_FIXUP "):
+            # TARGET= last, so a path with spaces stays whole.
+            head, _, path = line.partition(" TARGET=")
+            fields = dict(f.split("=", 1) for f in head.split()[1:])
+            fields["TARGET"] = path
+    if fields is None:
+        detail = proc.stderr.strip().splitlines()[-1:] or [f"ssh exit {proc.returncode}"]
+        warn(f"{host}: could not set owner:group or mode on {target}: {detail[0]}")
+        return
+    resolved = fields["TARGET"] or target
+    if opts.same and resolved != target:
+        # Into a directory is what a DEST means, but never what "push to
+        # the identical path" does.
+        warn(f"{host}: {target} is a directory there, so --same put the file "
+             f"inside it: {resolved}")
+    target = resolved
+    if fields.get("CHMOD_RC") != "0":
+        warn(f"{host}: could not set mode {mode:o} on {target}")
+    if fields.get("CHOWN_RC") != "0":
         warn(f"{host}: could not set owner:group on {target} "
-             f"(owner={owner} group={group}); mode {mode:o} still applied")
+             f"(owner={owner} group={group})"
+             + (f"; mode {mode:o} still applied" if fields.get("CHMOD_RC") == "0" else ""))
 
 
 def build_copy_targets(local_files, remote_path, same):
@@ -1671,7 +1696,8 @@ def build_copy_targets(local_files, remote_path, same):
 
     Normal mode: remote_path is a directory if there's more than one source
     or it ends in '/' (each file keeps its basename); otherwise it's an
-    exact target path/rename, matching cp/scp semantics.
+    exact target path/rename, matching cp/scp semantics, unless it turns
+    out to be an existing directory on the host (see fixup_script).
 
     --same mode: each source (already validated absolute) targets the
     identical path on the remote host, reviving the original mew -c
@@ -1679,16 +1705,15 @@ def build_copy_targets(local_files, remote_path, same):
     """
     for f in local_files:
         if not os.path.isfile(f):
-            die(f"not a regular file: {f}")
+            die(f"not a regular file: {f} (copy pushes files, not directories)")
 
     if same:
         return [(f, f) for f in local_files]
 
-    multi = len(local_files) > 1 or remote_path.endswith("/")
-    return [
-        (f, remote_path + os.path.basename(f) if multi else remote_path)
-        for f in local_files
-    ]
+    if len(local_files) > 1 or remote_path.endswith("/"):
+        into = remote_path.rstrip("/") + "/"
+        return [(f, into + os.path.basename(f)) for f in local_files]
+    return [(local_files[0], remote_path)]
 
 
 def rsync_argv(host, lf, target, opts):
@@ -1706,9 +1731,7 @@ def plan_copy(host, targets, opts):
     lines = []
     for lf, target in targets:
         lines.append(shlex.join(rsync_argv(host, lf, target, opts)))
-        owner, group, mode = effective_owner_group_mode(lf, opts)
-        fixup = f"chown {owner}:{group} {target}; chmod {mode:o} {target}"
-        lines.append(shlex.join(ssh_argv(host, opts) + [fixup]))
+        lines.append(shlex.join(ssh_argv(host, opts) + [fixup_script(target, lf, opts)]))
     return "\n".join(lines)
 
 
@@ -3588,7 +3611,7 @@ def main():
         argv = sys.argv[1:]
         prog_name = os.path.basename(sys.argv[0])
         if prog_name in PROG_ALIASES:
-            PROG = prog_name  # messages say pes:/per:/pez:, usage still says pew
+            PROG = prog_name  # messages say pes:/per:/pez:/pewp:, usage still says pew
         argv[0:0] = PROG_ALIASES.get(prog_name, [])
         if argv:
             argv[0] = expand_subcommand(argv[0], parser.subcommands)

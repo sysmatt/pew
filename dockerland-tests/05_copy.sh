@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Tests: pew copy - basic single-file copy, multiple sources into a
-# directory dest, --same (absolute-path push), --owner/--group/--mode
-# overrides, and the fs.protected_regular regression test: rsync-based
-# copy (atomic temp-file + rename) succeeding where a plain scp overwrite
-# of a pre-existing, other-owned file in a sticky world-writable directory
-# is blocked by the kernel's fs.protected_regular hardening.
+# directory dest (with and without a trailing '/'), a single file into an
+# existing directory (chmod/chown on the file, not the dir), --same
+# (absolute-path push, and onto a path that's a directory on the host,
+# which is warned about), --owner/--group/--mode overrides, and the
+# fs.protected_regular regression test: rsync-based copy (atomic temp-file
+# + rename) succeeding where a plain scp overwrite of a pre-existing,
+# other-owned file in a sticky world-writable directory is blocked by the
+# kernel's fs.protected_regular hardening.
 set -u  # NOT pipefail: echo "$x" | grep -q early-exits on a match, SIGPIPE-killing echo,
         # which pipefail then reports as pipeline failure even though grep matched.
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -59,6 +62,40 @@ else
     dt::fail "multi-source copy: got a='$a' b='$b'"
 fi
 
+# --- DEST an existing directory without a trailing '/': the file goes
+# inside it (as rsync/cp do), and chown/chmod apply to that file, never to
+# the directory itself ---
+dt::exec "$UBUNTU" bash -c 'mkdir -p /tmp/copytest/intodir && chown testuser:testuser /tmp/copytest/intodir && chmod 750 /tmp/copytest/intodir' >/dev/null
+echo "into-dir" > "$LOCAL_TMP/into.txt"
+chmod 640 "$LOCAL_TMP/into.txt"
+"$DT_PEW" copy "${IARGS[@]}" "$LOCAL_TMP/into.txt" /tmp/copytest/intodir >/dev/null
+dir_mode="$(dt::exec "$UBUNTU" stat -c '%a' /tmp/copytest/intodir 2>&1 | grep -v 'Output logged')"
+file_mode="$(dt::exec "$UBUNTU" stat -c '%a' /tmp/copytest/intodir/into.txt 2>&1 | grep -v 'Output logged')"
+if [ "$dir_mode" = "750" ] && [ "$file_mode" = "640" ]; then
+    dt::pass "single file into an existing dir (no '/'): file gets the mode, dir untouched"
+else
+    dt::fail "single file into existing dir: expected dir 750 / file 640, got dir $dir_mode / file $file_mode"
+fi
+
+# --- several sources, DEST without a trailing '/': still a directory ---
+dt::exec "$UBUNTU" bash -c 'mkdir -p /tmp/copytest/multi && chown testuser:testuser /tmp/copytest/multi' >/dev/null
+"$DT_PEW" copy "${IARGS[@]}" "$LOCAL_TMP/a.txt" "$LOCAL_TMP/b.txt" /tmp/copytest/multi >/dev/null
+a="$(dt::exec "$UBUNTU" cat /tmp/copytest/multi/a.txt 2>&1 | grep -v 'Output logged')"
+b="$(dt::exec "$UBUNTU" cat /tmp/copytest/multi/b.txt 2>&1 | grep -v 'Output logged')"
+if [ "$a" = "file-a" ] && [ "$b" = "file-b" ]; then
+    dt::pass "multiple sources, dest without '/': land inside the directory"
+else
+    dt::fail "multi-source, no '/': got a='$a' b='$b'"
+fi
+
+plan="$("$DT_PEW" copy "${IARGS[@]}" --dry-run "$LOCAL_TMP/a.txt" "$LOCAL_TMP/b.txt" /tmp/copytest/multi 2>&1)"
+if [[ "$plan" == *"/tmp/copytest/multi/a.txt"* ]] && [[ "$plan" != *"/tmp/copytest/multia.txt"* ]] \
+        && [[ "$plan" == *'[ -d "$t" ]'* ]]; then
+    dt::pass "--dry-run shows the joined paths and the directory check"
+else
+    dt::fail "--dry-run plan: $plan"
+fi
+
 # --- --same: absolute-path source, no DEST ---
 mkdir -p "$LOCAL_TMP/tmp/copytest"
 echo "same-path-content" > "$LOCAL_TMP/tmp/copytest/same.txt"
@@ -74,6 +111,27 @@ else
     dt::fail "--same: expected 'same-path-content', got: $remote_same"
 fi
 rm -f /tmp/copytest/same.txt
+
+# --- --same where the identical path is a directory on the host: rsync
+# puts the file inside it, pew warns saying where, and chmod/chown hit the
+# file, never the directory ---
+echo "same-into-dir" > /tmp/copytest/samedir.conf
+chmod 640 /tmp/copytest/samedir.conf
+dt::exec "$UBUNTU" bash -c 'mkdir -p /tmp/copytest/samedir.conf && chown testuser:testuser /tmp/copytest/samedir.conf && chmod 750 /tmp/copytest/samedir.conf' >/dev/null
+same_err="$("$DT_PEW" copy "${IARGS[@]}" --same /tmp/copytest/samedir.conf 2>&1 >/dev/null)"
+dir_mode="$(dt::exec "$UBUNTU" stat -c '%a' /tmp/copytest/samedir.conf 2>&1 | grep -v 'Output logged')"
+file_mode="$(dt::exec "$UBUNTU" stat -c '%a' /tmp/copytest/samedir.conf/samedir.conf 2>&1 | grep -v 'Output logged')"
+if [[ "$same_err" == *"/tmp/copytest/samedir.conf is a directory there, so --same put the file inside it: /tmp/copytest/samedir.conf/samedir.conf"* ]]; then
+    dt::pass "--same into a remote directory warns where the file went"
+else
+    dt::fail "--same into a directory: expected the warning, got: $same_err"
+fi
+if [ "$dir_mode" = "750" ] && [ "$file_mode" = "640" ]; then
+    dt::pass "--same into a remote directory: file gets the mode, dir untouched"
+else
+    dt::fail "--same into a directory: expected dir 750 / file 640, got dir $dir_mode / file $file_mode"
+fi
+rm -f /tmp/copytest/samedir.conf
 
 # --- --owner/--group/--mode overrides (needs --root to actually chown) ---
 echo "owned-content" > "$LOCAL_TMP/owned.txt"

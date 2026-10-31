@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Tests: invoked as `pes`, `per` or `pez` (a symlink to ./pew, or a pipx
-# entry point), pew acts as `pew shell` / `pew run` / `pew run -P -Z` with
-# soft color - `pes alpha` is `pew shell alpha`. Dispatch is on
+# Tests: invoked as `pes`, `per`, `pez` or `pewp` (a symlink to ./pew, or a
+# pipx entry point), pew acts as `pew shell` / `pew run` / `pew run -P -Z`
+# with soft color / `pew ping` - `pes alpha` is `pew shell alpha`. Dispatch is on
 # basename(argv[0]).
 #
 # No containers needed: every check is --dry-run against a static
 # inventory, which resolves hosts and renders the ssh command locally
-# without ever opening a connection.
+# without ever opening a connection. (pewp has no --dry-run: it pings a
+# loopback address once.)
 set -u  # NOT pipefail: echo "$x" | grep -q early-exits on a match, SIGPIPE-killing echo,
         # which pipefail then reports as pipeline failure even though grep matched.
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -20,12 +21,15 @@ mkdir -p "$FAKE_HOME" "$BIN"
 ln -s "$DT_PEW" "$BIN/pes"
 ln -s "$DT_PEW" "$BIN/per"
 ln -s "$DT_PEW" "$BIN/pez"
+ln -s "$DT_PEW" "$BIN/pewp"
 
 INV="$LOCAL_TMP/inventory.ini"
 cat > "$INV" <<'EOF'
 [web]
 web1.example.test
 web2.example.test
+[loop]
+lo1 ansible_host=127.0.0.1
 EOF
 
 check() {
@@ -50,5 +54,8 @@ check "pez --help is run's help"        'usage: pew run'                      pe
 check "pez --follow (soft color, no clash)" ': ssh web1\.example\.test uptime$' pez -i "$INV" web1.example.test -n -f uptime
 check "pez --quiet (soft color, no clash)"  '^ssh web1\.example\.test uptime$'  pez -i "$INV" web1.example.test -n -q uptime
 check "pez --no-color (soft color, no clash)" ': ssh web1\.example\.test uptime$' pez -i "$INV" web1.example.test -n --no-color uptime
+check "pewp --help is ping's help"      'usage: pew ping'                     pewp --help
+check "pewp HOST -> pew ping HOST"      '^lo1: seq=1 time='                   pewp -i "$INV" lo1 -c 1
+check "pewp messages say pewp:"         '^pewp: error: .*matched no hosts'    pewp -i "$INV" nosuchhost
 
 dt::summary

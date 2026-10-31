@@ -58,16 +58,17 @@ just yourself), add `--global`. This installs to `/opt/pipx` and
 sudo pipx install --global .
 ```
 
-pipx also installs three shortcuts, `pes` (= `pew shell`), `per`
-(= `pew run`) and `pez` (= `pew run -P -Z`, plus color, the live
-status footer and a remote tty) — see
-[Shortcuts](#shortcuts-pes-per-and-pez). With the symlink install, add
-them yourself:
+pipx also installs four shortcuts, `pes` (= `pew shell`), `per`
+(= `pew run`), `pez` (= `pew run -P -Z`, plus color, the live
+status footer and a remote tty) and `pewp` (= `pew ping`) — see
+[Shortcuts](#shortcuts-pes-per-pez-and-pewp). With the symlink install,
+add them yourself:
 
 ```sh
 ln -s "$(pwd)/pew" ~/bin/pes
 ln -s "$(pwd)/pew" ~/bin/per
 ln -s "$(pwd)/pew" ~/bin/pez
+ln -s "$(pwd)/pew" ~/bin/pewp
 ```
 
 ## Testing against real hosts
@@ -438,10 +439,10 @@ candidates — never a guess. Since a future subcommand can make today's
 short prefix ambiguous (a `sync` would turn `s` into an error), **use
 full names in scripts**; prefixes are for typing.
 
-### Shortcuts: `pes`, `per` and `pez`
+### Shortcuts: `pes`, `per`, `pez` and `pewp`
 
 Run under the name `pes`, pew acts as `pew shell`; under `per`, as
-`pew run`. Under `pez` it acts as `pew run --parallel --yes` with
+`pew run`; under `pewp`, as `pew ping`. Under `pez` it acts as `pew run --parallel --yes` with
 [`--color`](#--color--hostname-colored-by-exit-status),
 [`--pretty`](#--pretty--live-status-while-it-runs) and
 [`--tty`](#--tty--a-remote-terminal-so-tools-keep-their-color) turned on.
@@ -452,6 +453,8 @@ pes alpha                            # pew shell alpha
 pes alpha --root -- htop             # pew shell alpha --root -- htop
 per web uptime                       # pew run web uptime
 pez web uptime                       # pew run -P -Z -C -T --pretty web uptime
+pewp web                             # pew ping web
+pewp web --tcp                       # pew ping web --tcp
 ```
 
 `pez` turns color, the footer and the tty on the same soft way
@@ -846,7 +849,12 @@ pew copy --hosts webservers file1.txt file2.txt /etc/app/configs/
 destination. With more than one source file (or a destination path
 ending in `/`), the destination is treated as a directory and each file
 keeps its own basename; with a single source and a destination that
-doesn't end in `/`, it's an exact target path (a rename), same as `cp`.
+doesn't end in `/`, it's an exact target path (a rename), same as `cp`,
+unless that path is an existing directory on the host. Then, like `cp`,
+the file goes inside it, keeping its name, and the owner and mode below
+are applied to the file, never to the directory itself. Several sources
+always mean a directory, with or without the `/`. Directories as sources
+aren't supported; `copy` pushes files.
 
 The transfer itself is done with `rsync` (not `scp`) specifically
 because `rsync` writes to a temp file in the destination directory and
@@ -876,7 +884,9 @@ pew copy --hosts webservers --owner app --group app --mode 640 \
 Any of `--owner`/`--group`/`--mode` you omit falls back to mirroring
 the local file. The `chown` step is still not guaranteed to succeed —
 if the SSH user doesn't have permission to change ownership, `pew`
-prints a warning and moves on having still applied the mode bits.
+prints a warning and moves on having still applied the mode bits. A mode
+that can't be set (or the step's own `ssh` failing) gets a warning too,
+naming the file it was meant for.
 There's no `sudo` escalation built in; if you need that, run `pew copy`
 as a user that already has the necessary rights, or fix ownership
 out-of-band.
@@ -912,6 +922,11 @@ original `mew -c`'s behavior (it only ever supported same-path pushes,
 never an arbitrary destination); `--same` is here for when you want
 that "push in place" shape explicitly rather than typing the
 destination path twice.
+
+If that path is a directory on the host, `rsync` puts the file inside it
+(`/etc/app.conf/app.conf`), which is never what pushing in place means,
+so `pew` warns, naming where the file went. Owner and mode are applied
+to the file, not the directory.
 
 ### `pew diff` — compare a local file against each host
 
