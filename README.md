@@ -60,7 +60,7 @@ sudo pipx install --global .
 
 pipx also installs four shortcuts, `pes` (= `pew shell`), `per`
 (= `pew run`), `pez` (= `pew run -P -Z`, plus color, the live
-status footer and a remote tty) and `pewp` (= `pew ping`) — see
+status footer, a remote tty and an up-hosts-only pre-scan) and `pewp` (= `pew ping`) — see
 [Shortcuts](#shortcuts-pes-per-pez-and-pewp). With the symlink install,
 add them yourself:
 
@@ -444,24 +444,26 @@ full names in scripts**; prefixes are for typing.
 Run under the name `pes`, pew acts as `pew shell`; under `per`, as
 `pew run`; under `pewp`, as `pew ping`. Under `pez` it acts as `pew run --parallel --yes` with
 [`--color`](#--color--hostname-colored-by-exit-status),
-[`--pretty`](#--pretty--live-status-while-it-runs) and
-[`--tty`](#--tty--a-remote-terminal-so-tools-keep-their-color) turned on.
+[`--pretty`](#--pretty--live-status-while-it-runs),
+[`--tty`](#--tty--a-remote-terminal-so-tools-keep-their-color) and
+[`--only-up`](#--only-up--skip-hosts-that-are-down) turned on.
 Everything after is passed through unchanged:
 
 ```sh
 pes alpha                            # pew shell alpha
 pes alpha --root -- htop             # pew shell alpha --root -- htop
 per web uptime                       # pew run web uptime
-pez web uptime                       # pew run -P -Z -C -T --pretty web uptime
+pez web uptime                       # pew run -P -Z -C -T -u --pretty web uptime
 pewp web                             # pew ping web
 pewp web --tcp                       # pew ping web --tcp
 ```
 
-`pez` turns color, the footer and the tty on the same soft way
-`color=yes`, `pretty=yes` and `tty=yes` in `~/.pewrc` do, not as literal
-flags. So `pez web -f ...` and `pez web -q ...` still work (just without
-hostname color), `--no-color`, `--no-pretty`, `--no-tty` and `$NO_COLOR`
-turn them off, and piped output stays plain. Use `--no-tty` for hosts
+`pez` turns color, the footer, the tty and the pre-scan on the same
+soft way `color=yes`, `pretty=yes` and `tty=yes` in `~/.pewrc` do, not
+as literal flags. So `pez web -f ...` and `pez web -q ...` still work
+(just without hostname color), `--no-color`, `--no-pretty`, `--no-tty`,
+`--no-only-up` and `$NO_COLOR` turn them off, and piped output stays
+plain. Use `--no-tty` for hosts
 without a POSIX shell, such as network gear.
 
 It's keyed on the name pew was invoked as, so it works the same for the
@@ -793,6 +795,43 @@ like the one `pez` sets, only applies when stdout is a terminal, and
 explicit `--tty` always applies, even when you pipe the output, in which
 case the escape codes go into the pipe too.
 
+#### `--only-up` — skip hosts that are down
+
+`--only-up`/`-u` probes every matched host first and runs the command
+only on the ones that answered. The probe is the host's own ssh
+command (same user, port, key and options as the real run) running
+`true`, with `BatchMode=yes` so nothing stops to ask for a password or
+host key. All hosts are probed at once (or `--jobs` at a time), even
+for a serial run, since probing changes nothing.
+
+```sh
+pew run web -Z -u -- systemctl restart app
+pew: warning: 2/12 host(s) down, skipped: web3 (timeout), web9 (auth)
+```
+
+A host is up if ssh got as far as running the command: any exit but
+ssh's own 255 counts, so network gear with no `true` (it answers "bad
+command") still passes. A down host gets a short reason: `timeout`,
+`refused`, `auth`, `host key`, `unresolved`, `no route`, or ssh's last
+error line. A new host not yet in `known_hosts` reads as `host key`,
+since the probe can't ask about it. Down hosts don't count as failures:
+the exit code and the failure summary cover only the hosts that ran.
+If no host is up, pew stops with an error.
+
+Each probe gets 10 seconds to connect and run `true`.
+`--up-timeout SECONDS` changes that. `--dry-run` skips the pre-scan,
+since it makes no connections. `-v` reports how many hosts were up and
+how long the probe took. It works the same on `pew copy`, and `pez`
+turns it on by default (`--no-only-up` turns it off).
+
+With [`--pretty`](#--pretty--live-status-while-it-runs) the pre-scan
+gets its own footer (hosts `probing`, `waiting`, counts of `up` and
+`down`), which leaves one line behind before the run's footer starts:
+
+```
+pew: pre-scan done in 3.4s: ✔ 10 up  ✘ 2 down: web3 (timeout), web9 (auth)
+```
+
 #### `--pretty` — live status while it runs
 
 `--pretty` keeps a status footer at the bottom of the terminal while
@@ -908,7 +947,8 @@ used, otherwise the fallback confirmation line) is also appended to
 `PREFIX.hostname`.
 
 [`--pretty`](#--pretty--live-status-while-it-runs) works here too,
-showing each host's rsync as running, waiting or done.
+showing each host's rsync as running, waiting or done. So does
+[`--only-up`](#--only-up--skip-hosts-that-are-down).
 
 #### `--same` — push to the identical remote path
 
@@ -1222,8 +1262,8 @@ web1: rsync app.conf web1:/etc/app/app.conf
 web1: ssh web1 'chown deploy:deploy /etc/app/app.conf; chmod 640 /etc/app/app.conf'
 ```
 
-`--parallel`, `--jobs`, `--continue-on-fail`, `--log-prefix`, and
-`--follow` have nothing to do during a dry run and are silently ignored
+`--parallel`, `--jobs`, `--continue-on-fail`, `--log-prefix`,
+`--follow` and `--only-up` have nothing to do during a dry run and are silently ignored
 — hosts are always previewed serially, in order, and nothing is written
 to a log file.
 
@@ -1246,6 +1286,8 @@ web1: ssh web1 uptime ???
 
 `0` if every host succeeded, `1` if any host failed (or, for `run`, if
 the run was stopped early after a failure without `--continue-on-fail`).
+With `--only-up`, hosts found down are skipped, not failed: only the
+hosts that ran count, and `1` if none were up.
 One summary line lists the hosts that failed. For `run`, each one
 shows its exit status in parentheses, with the reason added for a
 timeout. Failures aren't also reported one line per host:

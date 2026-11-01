@@ -40,6 +40,7 @@ SCRIPTS=(
     22_run_tty.sh
     23_ping.sh
     24_shell_wait.sh
+    25_only_up.sh
 )
 $SKIP_STRESS || SCRIPTS+=(stress_10.sh)
 

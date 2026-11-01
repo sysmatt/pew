@@ -44,10 +44,10 @@ PROG = "pew"
 PROG_ALIASES = {"pes": ["shell"], "per": ["run"], "pez": ["run", "-P", "-Z"],
                 "pewp": ["ping"]}
 
-# Aliases that also turn on --color/--pretty/--tty, softly: like ~/.pewrc's
-# color=yes/pretty=yes/tty=yes rather than a literal flag, so --follow/
-# --quiet/--no-color/--no-pretty/--no-tty still work.
-ALIAS_DEFAULTS = {"pez": {"color", "pretty", "tty"}}
+# Aliases that also turn on --color/--pretty/--tty/--only-up, softly: like
+# ~/.pewrc's color=yes/pretty=yes/tty=yes rather than a literal flag, so
+# --follow/--quiet/--no-color/--no-pretty/--no-tty/--no-only-up still work.
+ALIAS_DEFAULTS = {"pez": {"color", "pretty", "tty", "only_up"}}
 
 # Subcommands whose first positional is HOST unless --hosts/-l is given
 # (`pew run web uptime`). `-` as HOST means ~/.pewrc's hosts_default=.
@@ -206,6 +206,15 @@ PRETTY_STYLES = {
 }
 
 LIVE = None
+# Set once any footer has been drawn, so a Ctrl-C knows its final line
+# already ended the ^C line.
+FOOTER_SHOWN = False
+
+# Footer wording: a run/copy, or the --only-up pre-scan.
+LIVE_LABELS = {"ok": "ok", "fail": "failed", "run": "running", "wait": "waiting",
+               "not_run": "not run"}
+SCAN_LABELS = {"ok": "up", "fail": "down", "run": "probing", "wait": "waiting",
+               "not_run": "not probed"}
 
 
 def char_width(ch):
@@ -225,8 +234,14 @@ class Live:
     trailing newline, so erasing it is: clear this line, then up-and-clear
     once per extra line."""
 
-    def __init__(self, hosts, style, color, keep_order=False):
+    def __init__(self, hosts, style, color, keep_order=False, labels=LIVE_LABELS,
+                 title=""):
         self.hosts = list(hosts)
+        self.labels = labels
+        # Final line: "pew: {title}done in ...". note goes after the failed
+        # count (the --only-up pre-scan lists its down hosts there).
+        self.title = title
+        self.note = ""
         self.state = dict.fromkeys(self.hosts, "wait")
         self.started = {}
         # --sort: finished hosts whose output is still held back behind a
@@ -245,6 +260,8 @@ class Live:
         self._thread = threading.Thread(target=self._tick, daemon=True)
 
     def __enter__(self):
+        global FOOTER_SHOWN
+        FOOTER_SHOWN = True
         sys.stderr.write("\033[?25l")
         self._thread.start()
         return self
@@ -364,7 +381,7 @@ class Live:
         return "".join(parts)
 
     def _lines(self, width, max_lines):
-        sym, now = self.sym, time.monotonic()
+        sym, now, lab = self.sym, time.monotonic(), self.labels
         spin = sym["spin"][self.frame % len(sym["spin"])]
         running = [h for h in self.hosts if self.state[h] == "run"]
         waiting = [h for h in self.hosts if self.state[h] == "wait"]
@@ -378,21 +395,21 @@ class Live:
             lines.append(self._fit([(f"{spin} ", CYAN), (f"{h:<{hw}}  ", None),
                                     (format_elapsed(now - self.started[h]), DIM)], width))
         if len(shown) < len(running):
-            lines.append(self._fit([(f"{spin} +{len(running) - len(shown)} more running", CYAN)], width))
+            lines.append(self._fit([(f"{spin} +{len(running) - len(shown)} more {lab['run']}", CYAN)], width))
         if waiting:
-            lines.append(self._fit([(f"{sym['wait']} waiting: ", DIM),
+            lines.append(self._fit([(f"{sym['wait']} {lab['wait']}: ", DIM),
                                     (self._name_list(waiting, width - 12), None)], width))
 
-        segs = [(f"{sym['ok']} {counts['ok']} ok", GREEN), ("  ", None),
-                (f"{sym['fail']} {counts['fail']} failed", RED if counts["fail"] else None)]
+        segs = [(f"{sym['ok']} {counts['ok']} {lab['ok']}", GREEN), ("  ", None),
+                (f"{sym['fail']} {counts['fail']} {lab['fail']}", RED if counts["fail"] else None)]
         held = sum(1 for h in self.hosts
                    if self.state[h] in ("ok", "fail") and h not in self.printed)
         if self.keep_order and held:
             segs += [("  ", None), (f"({held} held)", DIM)]
         if counts["skip"]:
             segs += [("  ", None), (f"{sym['skip']} {counts['skip']} skipped", DIM)]
-        segs += [("  ", None), (f"{spin} {len(running)} running", CYAN),
-                 ("  ", None), (f"{sym['wait']} {len(waiting)} waiting", DIM),
+        segs += [("  ", None), (f"{spin} {len(running)} {lab['run']}", CYAN),
+                 ("  ", None), (f"{sym['wait']} {len(waiting)} {lab['wait']}", DIM),
                  ("  ", None), (format_elapsed(now - self.t0), DIM)]
         lines.append(self._fit(segs, width))
         return lines
@@ -411,20 +428,22 @@ class Live:
         return ", ".join(shown) + (f" (+{rest})" if rest else "")
 
     def _final_line(self, head):
-        sym = self.sym
+        sym, lab = self.sym, self.labels
         counts = collections.Counter(self.state.values())
         killed = counts["kill"] + counts["run"]
-        parts = [self._paint(GREEN, f"{sym['ok']} {counts['ok']} ok"),
-                 self._paint(RED if counts["fail"] else None,
-                             f"{sym['fail']} {counts['fail']} failed")]
+        failed = self._paint(RED if counts["fail"] else None,
+                             f"{sym['fail']} {counts['fail']} {lab['fail']}")
+        if self.note:
+            failed += f": {self.note}"
+        parts = [self._paint(GREEN, f"{sym['ok']} {counts['ok']} {lab['ok']}"), failed]
         if counts["skip"]:
             parts.append(f"{sym['skip']} {counts['skip']} skipped")
         if killed:
             parts.append(self._paint(RED, f"{sym['kill']} {killed} killed"))
         if counts["wait"]:
-            parts.append(f"{sym['wait']} {counts['wait']} not run")
+            parts.append(f"{sym['wait']} {counts['wait']} {lab['not_run']}")
         elapsed = format_elapsed(time.monotonic() - self.t0)
-        return f"{PROG}: {head} {elapsed}: " + "  ".join(parts)
+        return f"{PROG}: {self.title}{head} {elapsed}: " + "  ".join(parts)
 
 
 def determine_pretty(opts, default=False):
@@ -439,9 +458,10 @@ def determine_pretty(opts, default=False):
     return wanted and not opts.dry_run and sys.stderr.isatty()
 
 
-def start_live(hosts, opts):
-    """A Live for this run, honoring ~/.pewrc's pretty_style= and
-    --no-color/$NO_COLOR for the footer's own colors."""
+def start_live(hosts, opts, scan=False):
+    """A Live for this run (or, with scan, the --only-up pre-scan),
+    honoring ~/.pewrc's pretty_style= and --no-color/$NO_COLOR for the
+    footer's own colors."""
     style = load_pewrc().get("pretty_style", "unicode")
     if style not in PRETTY_STYLES:
         warn(f"unknown pretty_style={style!r} in {PEWRC_PATH}, using unicode")
@@ -449,6 +469,8 @@ def start_live(hosts, opts):
     color = getattr(opts, "color", None) is not False and "NO_COLOR" not in os.environ
     # Only parallel runs can finish out of order; serial --sort is just
     # the launch order.
+    if scan:
+        return Live(hosts, style, color, labels=SCAN_LABELS, title="pre-scan ")
     return Live(hosts, style, color, keep_order=opts.sort and opts.parallel)
 
 
@@ -1614,6 +1636,114 @@ def do_run(hosts, args, opts):
                 warn("stopping (pass --continue-on-fail/-X to proceed past failures)")
                 break
     return failures
+
+
+# ---------------------------------------------------------------------------
+# --only-up: probe every host with `ssh ... true` before run/copy, and go
+# on with only the ones that answered
+# ---------------------------------------------------------------------------
+
+UP_TIMEOUT = 10.0
+
+# ssh's stderr on exit 255, to a short reason. First match wins.
+DOWN_REASONS = (
+    ("Permission denied", "auth"),
+    ("Too many authentication failures", "auth"),
+    ("Host key verification failed", "host key"),
+    ("REMOTE HOST IDENTIFICATION HAS CHANGED", "host key"),
+    ("Could not resolve hostname", "unresolved"),
+    ("timed out", "timeout"),
+    ("Connection refused", "refused"),
+    ("No route to host", "no route"),
+    ("Network is unreachable", "no route"),
+    ("Connection reset", "reset"),
+    ("Connection closed", "closed"),
+)
+
+
+def down_reason(stderr):
+    for needle, reason in DOWN_REASONS:
+        if needle in stderr:
+            return reason
+    lines = [ln.strip() for ln in stderr.splitlines()
+             if ln.strip() and not ln.startswith("Warning:")]
+    if not lines:
+        return "ssh failed (255)"
+    last = lines[-1]
+    return last if len(last) <= 60 else last[:57] + "..."
+
+
+def up_argv(host, opts):
+    """The host's own ssh command running `true`. BatchMode and
+    ConnectTimeout go first so they win over the host's options (ssh
+    keeps the first value it sees): nothing may stop to prompt."""
+    connect = max(1, math.ceil(opts.up_timeout))
+    argv = ssh_argv(host, opts)
+    return (["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect}"]
+            + argv[1:] + ["true"])
+
+
+def probe_up(host, opts):
+    """(0, None) if host is up, else (1, why not). Up means ssh got as far
+    as running the command: any exit but ssh's own 255 counts, so a
+    device with no `true` (RouterOS, a switch CLI) still passes."""
+    argv = up_argv(host, opts)
+    debug_cmd(argv)
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True, errors="replace")
+    except FileNotFoundError:
+        return 1, "ssh not found on PATH"
+    try:
+        _, stderr = proc.communicate(timeout=opts.up_timeout)
+    except subprocess.TimeoutExpired:
+        # Reap ssh and drop the pipe, rather than wait for EOF that a
+        # ProxyCommand child still holding stderr open might never send.
+        proc.kill()
+        proc.wait()
+        proc.stderr.close()
+        return 1, "timeout"
+    if proc.returncode != 255:
+        return 0, None
+    debug(f"{host}: --only-up probe: {stderr.strip()}")
+    return 1, down_reason(stderr)
+
+
+def determine_only_up(opts, default=False):
+    """--only-up/--no-only-up > default (an ALIAS_DEFAULTS name) > off."""
+    return default if opts.only_up is None else opts.only_up
+
+
+def prescan(hosts, opts):
+    """The hosts that answer probe_up(), in their original order. All at
+    once (or --jobs at a time), even for a serial run: probing changes
+    nothing, so there's nothing to confirm. Down hosts are listed in the
+    --pretty footer's final line if it's up, else in a warning."""
+    info(f"--only-up: probing {len(hosts)} host(s) with ssh true "
+         f"({opts.up_timeout:g}s timeout)")
+    t0 = time.monotonic()
+    down = {}
+    with (concurrent.futures.ThreadPoolExecutor(max_workers=opts.jobs or len(hosts)) as ex,
+          cancel_on_interrupt(ex)):
+        future_to_host = {ex.submit(track, h, probe_up, opts): h for h in hosts}
+        for fut in concurrent.futures.as_completed(future_to_host):
+            rc, reason = fut.result()
+            if rc:
+                down[future_to_host[fut]] = reason
+    up = [h for h in hosts if h not in down]
+    listed = down_list(down)
+    if LIVE:
+        LIVE.note = listed
+    elif down and up:
+        warn(f"{len(down)}/{len(hosts)} host(s) down, skipped: {listed}")
+    info(f"--only-up: {len(up)}/{len(hosts)} host(s) up "
+         f"in {format_elapsed(time.monotonic() - t0)}")
+    return up, down
+
+
+def down_list(down):
+    return ", ".join(f"{h} ({down[h]})" for h in sorted(down, key=natural_key))
 
 
 # ---------------------------------------------------------------------------
@@ -3254,6 +3384,25 @@ def build_parser():
         "--timeout", "-O", type=float, default=None, metavar="SECONDS",
         help="Per-host timeout",
     )
+    only_up_mode = exec_parent.add_mutually_exclusive_group()
+    only_up_mode.add_argument(
+        "--only-up", "-u", action="store_true", default=None,
+        help="Before doing anything, probe every matched host with `ssh "
+             "... true` (in parallel, no prompting) and carry on with just "
+             "the ones that answered; the rest are listed as down, with a "
+             "reason, but don't count as failures. Any exit but ssh's own "
+             "255 counts as up. With --pretty the probe gets its own live "
+             "footer. Skipped for --dry-run. On by default as pez.",
+    )
+    only_up_mode.add_argument(
+        "--no-only-up", dest="only_up", action="store_false",
+        help="No pre-scan, overriding pez's default --only-up",
+    )
+    exec_parent.add_argument(
+        "--up-timeout", type=float, default=UP_TIMEOUT, metavar="SECONDS",
+        help=f"Give each --only-up probe this long to connect and run "
+             f"`true` before calling the host down (default: {UP_TIMEOUT:g})",
+    )
     exec_parent.add_argument(
         "--log-prefix", "-y", metavar="PREFIX",
         help="Also write each host's output to PREFIX.hostname",
@@ -3601,7 +3750,6 @@ def expand_subcommand(word, names):
 
 def main():
     global VERBOSE, DEBUG, PEWRC_PATH, LIVE, PROG, FANCY
-    live = None
     try:
         parser = build_parser()
         # shell's command is split off at the first -- before argparse sees
@@ -3687,9 +3835,6 @@ def main():
                 opts.color_out = color
                 opts.color_err = color and sys.stderr.isatty()
                 opts.tty_on = determine_tty(opts, "tty" in alias_defaults)
-                if pretty:
-                    live = LIVE = stack.enter_context(start_live(hosts, opts))
-                failures = do_run(hosts, command, opts)
 
             elif opts.action == "copy":
                 if opts.same:
@@ -3706,10 +3851,28 @@ def main():
                             "its identical path on the remote host")
                     local_files, remote_path = opts.paths[:-1], opts.paths[-1]
                 targets = build_copy_targets(local_files, remote_path, opts.same)
-                if pretty:
-                    live = LIVE = stack.enter_context(start_live(hosts, opts))
-                failures = do_copy(hosts, targets, opts)
 
+            if (opts.action in ("run", "copy")
+                    and determine_only_up(opts, "only_up" in alias_defaults)):
+                if opts.up_timeout <= 0:
+                    die("--up-timeout must be more than 0 seconds")
+                if opts.dry_run:
+                    info("--only-up: no pre-scan for --dry-run")
+                else:
+                    with contextlib.ExitStack() as scan:
+                        if pretty:
+                            LIVE = scan.enter_context(start_live(hosts, opts, scan=True))
+                        hosts, down = prescan(hosts, opts)
+                    if not hosts:
+                        die(f"--only-up: no hosts up ({len(down)} probed)"
+                            + ("" if pretty else f": {down_list(down)}"))
+
+            if pretty:
+                LIVE = stack.enter_context(start_live(hosts, opts))
+            if opts.action == "run":
+                failures = do_run(hosts, command, opts)
+            elif opts.action == "copy":
+                failures = do_copy(hosts, targets, opts)
             elif opts.action == "diff":
                 failures = do_diff(hosts, opts.local_file, opts)
 
@@ -3722,7 +3885,7 @@ def main():
                 return 1
             return 0
     except KeyboardInterrupt:
-        if live is None:  # the footer's final line already ended the ^C line
+        if not FOOTER_SHOWN:  # the footer's final line already ended the ^C line
             print()
         return 130
 
