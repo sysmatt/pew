@@ -1486,11 +1486,20 @@ def emit_line(host, line, quiet, width, opts=None):
     out(f"{ts}{line}" if quiet else f"{ts}{host:<{width}}: {line}")
 
 
-def open_log(log_prefix, host):
+def log_mode(opts):
+    """open() mode for --log-prefix files: "w" for --no-append/-Y, else "a".
+    Each host's file is opened once per invocation, so "w" only clobbers
+    what a previous invocation wrote; hosts that never run keep theirs."""
+    return "w" if getattr(opts, "append", None) is False else "a"
+
+
+def open_log(opts, host):
     # buffering=1 (line-buffered) so --log-prefix files are flushed on every
     # line, not just on close — the whole point of pairing this with
     # --follow is that `tail -f PREFIX.hostname` works while it's running.
-    return open(f"{log_prefix}.{host}", "a", buffering=1) if log_prefix else None
+    if not opts.log_prefix:
+        return None
+    return open(f"{opts.log_prefix}.{host}", log_mode(opts), buffering=1)
 
 
 def do_run_follow_serial(hosts, args, opts, width):
@@ -1501,7 +1510,7 @@ def do_run_follow_serial(hosts, args, opts, width):
         if not confirm(host, desc, state, width):
             skip_host(host)
             continue
-        log_f = open_log(opts.log_prefix, host)
+        log_f = open_log(opts, host)
 
         def on_line(line):
             emit_line(host, line, opts.quiet, width, opts)
@@ -1522,7 +1531,7 @@ def do_run_follow_serial(hosts, args, opts, width):
 def do_run_follow_parallel(hosts, args, opts, width):
     q = queue.Queue()
     DONE = object()
-    log_files = {h: open_log(opts.log_prefix, h) for h in hosts}
+    log_files = {h: open_log(opts, h) for h in hosts}
 
     def worker(host):
         def on_line(line):
@@ -1561,7 +1570,7 @@ def do_run_follow_parallel(hosts, args, opts, width):
 def emit(host, output, quiet, multiline, log_prefix, width=0, opts=None, rc=None):
     # Log files stay clean on purpose — timestamps (if any) are terminal-only.
     if log_prefix:
-        with open(f"{log_prefix}.{host}", "a") as f:
+        with open(f"{log_prefix}.{host}", log_mode(opts)) as f:
             f.write(output)
             if output and not output.endswith("\n"):
                 f.write("\n")
@@ -3405,7 +3414,20 @@ def build_parser():
     )
     exec_parent.add_argument(
         "--log-prefix", "-y", metavar="PREFIX",
-        help="Also write each host's output to PREFIX.hostname",
+        help="Also write each host's output to PREFIX.hostname (appended "
+             "to if it exists; see --no-append)",
+    )
+    append_mode = exec_parent.add_mutually_exclusive_group()
+    append_mode.add_argument(
+        "--no-append", "-Y", dest="append", action="store_false", default=None,
+        help="Overwrite each --log-prefix file instead of appending to it. "
+             "Only files of hosts that actually run are touched; a skipped "
+             "or down host's file from an earlier run is left as it was. "
+             "Needs --log-prefix.",
+    )
+    append_mode.add_argument(
+        "--append", dest="append", action="store_true",
+        help="Append to existing --log-prefix files (the default)",
     )
     timestamp_mode = exec_parent.add_mutually_exclusive_group()
     timestamp_mode.add_argument(
@@ -3781,6 +3803,9 @@ def main():
 
         if opts.action == "groups":
             return do_groups(opts)
+
+        if getattr(opts, "append", None) is False and not opts.log_prefix:
+            die("--no-append/-Y needs --log-prefix/-y")
 
         opts.extra_vars = determine_extra_vars(opts.extra_vars)
 

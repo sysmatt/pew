@@ -591,8 +591,11 @@ pew run --hosts webservers --yes --timeout 10 -- some-slow-check
 # By default a failure on one host stops the run; keep going anyway
 pew run --hosts webservers --yes --continue-on-fail -- risky-command
 
-# Also save each host's output to backup.<hostname>
+# Also save each host's output to backup.<hostname> (appended to if it exists)
 pew run --hosts webservers --yes --log-prefix backup -- tar -cf - /etc | gzip
+
+# Same, but overwrite each backup.<hostname> instead of appending
+pew run --hosts webservers --yes -y backup --no-append -- tar -cf - /etc | gzip
 
 # One '### HOSTNAME ###' banner per host instead of prefixing every line
 pew run --hosts webservers --yes --multiline -- cat /etc/os-release
@@ -670,6 +673,13 @@ pew run --hosts webservers --yes --parallel --follow --log-prefix /tmp/rollout -
 # in another terminal:
 tail -f /tmp/rollout.web3
 ```
+
+`PREFIX.hostname` files are appended to by default, so a rerun adds to
+the last one. Pass `--no-append` (`-Y`) to start each host's file fresh
+instead. Only the files of hosts that actually run are overwritten: a
+host that's skipped at the prompt, down under `--only-up`, or never
+reached after a failure keeps its file from the earlier run. `-Y` without
+`--log-prefix` is an error; `--append` states the default explicitly.
 
 #### Timestamps
 
@@ -944,7 +954,7 @@ pew copy --hosts webservers --verbose app.conf /etc/app/app.conf
 `--log-prefix PREFIX` works here exactly as it does on `run` — each
 host's output (the real `rsync` output if `--verbose`/`--debug` was
 used, otherwise the fallback confirmation line) is also appended to
-`PREFIX.hostname`.
+`PREFIX.hostname`, or overwrites it with `--no-append`/`-Y`.
 
 [`--pretty`](#--pretty--live-status-while-it-runs) works here too,
 showing each host's rsync as running, waiting or done. So does
