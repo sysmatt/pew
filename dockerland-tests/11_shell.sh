@@ -48,6 +48,9 @@ printf '\n[decoys]\n%s\n' "$DECOY" >> "$SHELL_INV"
 
 PEW() { HOME="$FAKE_HOME" "$DT_PEW" "$@"; }
 I=(-i "$SHELL_INV")
+# For calls that really connect: pew shell waits forever for a host by
+# design, so a wrong name here should fail the test, not stall the suite.
+WAIT=(--wait-timeout 30)
 
 # --- a pattern matching several hosts aborts and lists them ---
 out="$(PEW shell "${I[@]}" dups 2>&1)"; rc=$?
@@ -139,7 +142,7 @@ else
 fi
 
 # --- real connection: -- COMMAND as inventory's ansible_user ---
-out="$(PEW shell "${I[@]}" "$HOST" -- whoami 2>/dev/null </dev/null | tr -d '\r')"
+out="$(PEW shell "${I[@]}" "${WAIT[@]}" "$HOST" -- whoami 2>/dev/null </dev/null | tr -d '\r')"
 if [ "$out" = "testuser" ]; then
     dt::pass "shell -- whoami connects as inventory's ansible_user"
 else
@@ -147,7 +150,7 @@ else
 fi
 
 # --- ssh's exit code is pew's exit code ---
-PEW shell "${I[@]}" "$HOST" -- 'exit 7' >/dev/null 2>&1 </dev/null; rc=$?
+PEW shell "${I[@]}" "${WAIT[@]}" "$HOST" -- 'exit 7' >/dev/null 2>&1 </dev/null; rc=$?
 if [ "$rc" -eq 7 ]; then
     dt::pass "remote exit code passes through (7)"
 else
@@ -155,7 +158,7 @@ else
 fi
 
 # --- plain login shell reads its input from stdin, as typed input would be ---
-out="$(printf 'whoami\nhostname\n' | PEW shell "${I[@]}" "$HOST" 2>/dev/null | tr -d '\r')"
+out="$(printf 'whoami\nhostname\n' | PEW shell "${I[@]}" "${WAIT[@]}" "$HOST" 2>/dev/null | tr -d '\r')"
 if echo "$out" | grep -qx "testuser" && [ "$(echo "$out" | wc -l)" -ge 2 ]; then
     dt::pass "plain shell (no command) runs a remote login shell"
 else
