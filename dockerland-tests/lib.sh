@@ -113,3 +113,20 @@ dt::cleanup() {
         dt::down "$name"
     done
 }
+
+# Print the inventory host name dockerland gave container <name> in the
+# inventory file <inv> (from dt::generate_inventory). It's found by the
+# container's IP, so tests never assume dockerland's naming scheme (owner
+# prefix, which instance word is free while other projects run, ...).
+# Usage: HOST="$(dt::inventory_name "$UBUNTU" "$INV")" || exit 1
+dt::inventory_name() {
+    local name="$1" inv="$2" ip host
+    ip="$(dockerland list --project "$DT_PROJECT" --format json \
+          | jq -r --arg n "$name" '.[] | select(."LONG NAME" == $n) | .IP')"
+    host="$(awk -v want="ansible_host=$ip" '$2 == want { print $1; exit }' "$inv")"
+    if [ -z "$ip" ] || [ "$ip" = "-" ] || [ -z "$host" ]; then
+        echo "dt::inventory_name: no inventory host for container $name (ip '$ip') in $inv" >&2
+        return 1
+    fi
+    echo "$host"
+}

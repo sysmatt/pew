@@ -107,7 +107,9 @@ check "grid enters the alternate screen" "$raw" $'\e[?1049h'
 check "grid leaves the alternate screen" "$raw" $'\e[?1049l'
 check "grid header" "$raw" "pew ping · icmp · 1 target(s)"
 check "r resets" "$raw" "stats since reset at"
-check "q quits with the summary" "$raw" "$HOST: "
+# The summary colors the host name on a tty, so match it with escapes stripped.
+plain="$(printf '%s' "$raw" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g')"
+check "q quits with the summary" "$plain" "$HOST: "
 
 # --- the container goes away: its port now refuses or times out ---
 dt::down "$UBUNTU"

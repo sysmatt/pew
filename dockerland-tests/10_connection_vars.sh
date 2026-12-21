@@ -35,6 +35,9 @@ CONTAINERS+=("$UBUNTU")
 
 INV="$(dt::generate_inventory)"
 eval "$(dt::activate_cmd)"
+# The container's name in the inventory (and so in pew's output) - not
+# $UBUNTU, the docker container name, which dt::exec still needs.
+HOST="$(dt::inventory_name "$UBUNTU" "$INV")" || exit 1
 
 # Same as dockerland's inventory, except each host's literal ansible_host=IP
 # becomes real_ip=IP (a host-level ansible_host would outrank group_vars),
@@ -59,7 +62,7 @@ IP="$(awk '/ real_ip=/ { sub(/.*real_ip=/, ""); print $1; exit }' "$TPL_INV/host
 
 # --- default path renders from the template (the unresolvable one) and fails ---
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" --dry-run -- true 2>&1)"
-if echo "$out" | grep -qE "testuser@${UBUNTU}\.invalid true$"; then
+if echo "$out" | grep -qE "testuser@${HOST}\.invalid true$"; then
     dt::pass "templated ansible_host renders its default branch (<name>.invalid)"
 else
     dt::fail "default ansible_host render: got: $out"
@@ -78,7 +81,7 @@ else
     dt::fail "-e ansible_host render: got: $out"
 fi
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" "${ALT[@]}" -- whoami 2>&1)"
-if echo "$out" | grep -qx "${UBUNTU}: testuser"; then
+if echo "$out" | grep -qx "${HOST}: testuser"; then
     dt::pass "-e path connects, as inventory's ansible_user (testuser) with no -U"
 else
     dt::fail "-e path run as ansible_user: got: $out"
@@ -86,7 +89,7 @@ fi
 
 # --- identity stays the inventory name: label and {} substitution ---
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" "${ALT[@]}" -- echo '{}' 2>&1)"
-if echo "$out" | grep -qx "${UBUNTU}: ${UBUNTU}"; then
+if echo "$out" | grep -qx "${HOST}: ${HOST}"; then
     dt::pass "label and {} stay the inventory name, not the dialed address"
 else
     dt::fail "label/{} substitution: got: $out"
@@ -94,7 +97,7 @@ fi
 
 # --- --root still overrides ansible_user ---
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" "${ALT[@]}" --root -- whoami 2>&1)"
-if echo "$out" | grep -qx "${UBUNTU}: root"; then
+if echo "$out" | grep -qx "${HOST}: root"; then
     dt::pass "--root overrides inventory's ansible_user"
 else
     dt::fail "--root over ansible_user: got: $out"
@@ -137,13 +140,13 @@ cat > "$FAKE_HOME/.pewrc" <<EOF
 extra_vars=connect_via_alt=true
 EOF
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" -- whoami 2>&1)"
-if echo "$out" | grep -qx "${UBUNTU}: testuser"; then
+if echo "$out" | grep -qx "${HOST}: testuser"; then
     dt::pass "~/.pewrc's extra_vars= steers the connection path"
 else
     dt::fail "~/.pewrc extra_vars=: got: $out"
 fi
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${BASE[@]}" -e connect_via_alt=false --dry-run -- true 2>&1)"
-if echo "$out" | grep -qF "testuser@${UBUNTU}.invalid"; then
+if echo "$out" | grep -qF "testuser@${HOST}.invalid"; then
     dt::pass "command-line -e overrides ~/.pewrc's extra_vars="
 else
     dt::fail "-e over extra_vars= precedence: got: $out"

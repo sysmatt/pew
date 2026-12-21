@@ -27,21 +27,23 @@ CONTAINERS+=("$UBUNTU")
 
 INV="$(dt::generate_inventory)"
 eval "$(dt::activate_cmd)"
+# The container's inventory name - never assumed (owner prefix, instance word).
+HOST="$(dt::inventory_name "$UBUNTU" "$INV")" || exit 1
 
-# Dockerland's inventory with dotted names (<container>.dl.test), so the
-# container's own name is the short name, plus never-connected hosts: two
+# Dockerland's inventory with dotted names (<host>.dl.test), so the
+# inventory name is the short name, plus never-connected hosts: two
 # sharing a short name for the ambiguity check, and a decoy containing the
-# container's name as a substring (short-name match must still win).
+# inventory name as a substring (short-name match must still win).
 SHELL_INV="$LOCAL_TMP/shell-inventory.ini"
-FQDN="${UBUNTU}.dl.test"
-sed "s/^${UBUNTU} /${FQDN} /" "$INV" > "$SHELL_INV"
+FQDN="${HOST}.dl.test"
+sed "s/^${HOST} /${FQDN} /" "$INV" > "$SHELL_INV"
 cat >> "$SHELL_INV" <<'EOF'
 
 [dups]
 dup.one.test
 dup.two.test
 EOF
-DECOY="${UBUNTU}-decoy.other.test"
+DECOY="${HOST}-decoy.other.test"
 printf '\n[decoys]\n%s\n' "$DECOY" >> "$SHELL_INV"
 
 PEW() { HOME="$FAKE_HOME" "$DT_PEW" "$@"; }
@@ -80,22 +82,22 @@ else
 fi
 
 # --- HOST and --hosts together ---
-if PEW shell "${I[@]}" "$UBUNTU" --hosts "$FQDN" >/dev/null 2>&1; then
+if PEW shell "${I[@]}" "$HOST" --hosts "$FQDN" >/dev/null 2>&1; then
     dt::fail "HOST + --hosts: expected an error, got success"
 else
     dt::pass "HOST and --hosts together error out"
 fi
 
 # --- short name resolves to the full inventory name ---
-out="$(PEW shell "${I[@]}" "$UBUNTU" --dry-run 2>&1)"
-if echo "$out" | grep -qF "pew: $UBUNTU → $FQDN" && echo "$out" | grep -qE "^ssh .*testuser@[0-9.]+$"; then
-    dt::pass "short name resolves (${UBUNTU} -> ${FQDN}) and dry-run prints a bare ssh login"
+out="$(PEW shell "${I[@]}" "$HOST" --dry-run 2>&1)"
+if echo "$out" | grep -qF "pew: $HOST → $FQDN" && echo "$out" | grep -qE "^ssh .*testuser@[0-9.]+$"; then
+    dt::pass "short name resolves (${HOST} -> ${FQDN}) and dry-run prints a bare ssh login"
 else
     dt::fail "short-name dry-run: got: $out"
 fi
 
 # --- the short-name match wins even though a substring match would be ambiguous ---
-# ($UBUNTU is a substring of both $FQDN and $DECOY, but only $FQDN is $UBUNTU.*)
+# ($HOST is a substring of both $FQDN and $DECOY, but only $FQDN is $HOST.*)
 if echo "$out" | grep -qF "$DECOY"; then
     dt::fail "short name should not have considered the substring decoy: $out"
 else
@@ -103,8 +105,10 @@ else
 fi
 
 # --- substring fallback (case-insensitive) when no short name matches ---
-out="$(PEW shell "${I[@]}" "LATEST-SSH-ALPHA.DL" --dry-run 2>&1)"
-if echo "$out" | grep -qF "pew: LATEST-SSH-ALPHA.DL → $FQDN" && echo "$out" | grep -qE "^ssh .*testuser@[0-9.]+$"; then
+# A mid-name substring, uppercased: the host minus its first segment, + ".DL".
+SUBSTR="$(echo "${HOST#*-}.dl" | tr '[:lower:]' '[:upper:]')"
+out="$(PEW shell "${I[@]}" "$SUBSTR" --dry-run 2>&1)"
+if echo "$out" | grep -qF "pew: $SUBSTR → $FQDN" && echo "$out" | grep -qE "^ssh .*testuser@[0-9.]+$"; then
     dt::pass "case-insensitive substring resolves to the single containing host"
 else
     dt::fail "substring fallback: got: $out"
@@ -120,7 +124,7 @@ else
 fi
 
 # --- -- COMMAND runs with -t, {} is the inventory name, options after HOST parse ---
-out="$(PEW shell "${I[@]}" "$UBUNTU" --root --dry-run -- echo '{}' 2>&1)"
+out="$(PEW shell "${I[@]}" "$HOST" --root --dry-run -- echo '{}' 2>&1)"
 if echo "$out" | grep -qE "^ssh -t .*root@[0-9.]+ echo ${FQDN}$"; then
     dt::pass "-- COMMAND adds -t, substitutes {}, and --root after HOST still applies"
 else
@@ -128,14 +132,14 @@ else
 fi
 
 # --- a command without -- is rejected rather than guessed at ---
-if PEW shell "${I[@]}" "$UBUNTU" whoami >/dev/null 2>&1; then
+if PEW shell "${I[@]}" "$HOST" whoami >/dev/null 2>&1; then
     dt::fail "command without --: expected an argparse error, got success"
 else
     dt::pass "a command without -- is rejected"
 fi
 
 # --- real connection: -- COMMAND as inventory's ansible_user ---
-out="$(PEW shell "${I[@]}" "$UBUNTU" -- whoami 2>/dev/null </dev/null | tr -d '\r')"
+out="$(PEW shell "${I[@]}" "$HOST" -- whoami 2>/dev/null </dev/null | tr -d '\r')"
 if [ "$out" = "testuser" ]; then
     dt::pass "shell -- whoami connects as inventory's ansible_user"
 else
@@ -143,7 +147,7 @@ else
 fi
 
 # --- ssh's exit code is pew's exit code ---
-PEW shell "${I[@]}" "$UBUNTU" -- sh -c 'exit 7' >/dev/null 2>&1 </dev/null; rc=$?
+PEW shell "${I[@]}" "$HOST" -- 'exit 7' >/dev/null 2>&1 </dev/null; rc=$?
 if [ "$rc" -eq 7 ]; then
     dt::pass "remote exit code passes through (7)"
 else
@@ -151,7 +155,7 @@ else
 fi
 
 # --- plain login shell reads its input from stdin, as typed input would be ---
-out="$(printf 'whoami\nhostname\n' | PEW shell "${I[@]}" "$UBUNTU" 2>/dev/null | tr -d '\r')"
+out="$(printf 'whoami\nhostname\n' | PEW shell "${I[@]}" "$HOST" 2>/dev/null | tr -d '\r')"
 if echo "$out" | grep -qx "testuser" && [ "$(echo "$out" | wc -l)" -ge 2 ]; then
     dt::pass "plain shell (no command) runs a remote login shell"
 else

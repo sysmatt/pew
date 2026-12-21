@@ -96,6 +96,6 @@ out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -- echo hi)"
 check "pretty_style=emoji uses emoji" "$(has "$out" "✅ 2 ok")" "$out"
 rm -f "$FAKE_HOME/.pewrc"
 out="$(HOME="$FAKE_HOME" on_tty "$BIN/pez" -i "$INV" lab echo hi)"
-check "pez turns --pretty on" "$( [[ "$out" == *"$HIDE"* && "$out" == *"pew: done in"* ]] && echo yes || echo no)" "$out"
+check "pez turns --pretty on" "$( [[ "$out" == *"$HIDE"* && "$out" == *"pez: done in"* ]] && echo yes || echo no)" "$out"
 
 dt::summary

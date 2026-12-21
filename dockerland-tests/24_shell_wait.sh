@@ -41,12 +41,13 @@ check_not() {
     fi
 }
 
-# forward LISTEN_PORT TARGET_PORT DELAY: after DELAY seconds, forward
-# 127.0.0.1:LISTEN_PORT to 127.0.0.1:TARGET_PORT until killed.
+# forward LISTEN_PORT TARGET_HOST TARGET_PORT DELAY: after DELAY seconds,
+# forward 127.0.0.1:LISTEN_PORT to TARGET_HOST:TARGET_PORT until killed.
 forward() {
     python3 - "$@" <<'PY' &
 import socket, sys, threading, time
-listen, target, delay = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+listen, target_host = int(sys.argv[1]), sys.argv[2]
+target, delay = int(sys.argv[3]), float(sys.argv[4])
 time.sleep(delay)
 srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("127.0.0.1", listen)); srv.listen(8)
@@ -61,7 +62,7 @@ def pipe(a, b):
         except OSError: pass
 while True:
     c, _ = srv.accept()
-    u = socket.create_connection(("127.0.0.1", target))
+    u = socket.create_connection((target_host, target))
     threading.Thread(target=pipe, args=(c, u), daemon=True).start()
     threading.Thread(target=pipe, args=(u, c), daemon=True).start()
 PY
@@ -80,15 +81,17 @@ eval "$(dt::activate_cmd)"
 IARGS=(-i "$INV" -U testuser)
 HOST="$("$DT_PEW" list -i "$INV" --hosts ubuntu_latest_ssh)"
 
-# The container's mapped ssh port, from the command pew would run.
-PORT="$("$DT_PEW" shell "${IARGS[@]}" "$HOST" -n | grep -o 'Port=[0-9]*' | cut -d= -f2)"
+# dockerland maps no host ports: the container's sshd is on its own IP,
+# port 22. The test inventory points the host at the forwarder instead.
+IP="$(awk -v h="$HOST" '$1 == h { sub(/.*ansible_host=/, ""); print $1; exit }' "$INV")"
+PORT=22
 FWD="$(free_port)"
 FWD_INV="$LOCAL_TMP/fwd.ini"
-sed "s/ansible_port=$PORT\b/ansible_port=$FWD/" "$INV" > "$FWD_INV"
-if [ -n "$PORT" ] && grep -q "ansible_port=$FWD" "$FWD_INV"; then
-    dt::pass "found the container's ssh port ($PORT), forwarder on $FWD"
+sed "s/^$HOST ansible_host=$IP\$/$HOST ansible_host=127.0.0.1 ansible_port=$FWD/" "$INV" > "$FWD_INV"
+if [ -n "$IP" ] && grep -q "^$HOST ansible_host=127.0.0.1 ansible_port=$FWD\$" "$FWD_INV"; then
+    dt::pass "found the container's address ($IP:$PORT), forwarder on $FWD"
 else
-    dt::fail "couldn't find the container's ssh port (got '$PORT')"; dt::summary; exit 1
+    dt::fail "couldn't find the container's address in $INV (got '$IP')"; dt::summary; exit 1
 fi
 
 # --- already up: straight in, no waiting line, no bell ---
@@ -99,7 +102,7 @@ check_not "up already: no waiting line" "$err" "waiting for"
 check_not "up already: no bell" "$err" $'\a'
 
 # --- port opens 3s later: waits, says so, rings, then connects ---
-forward "$FWD" "$PORT" 3
+forward "$FWD" "$IP" "$PORT" 3
 start=$SECONDS
 out="$(HOME="$FAKE_HOME" "$DT_PEW" shell -i "$FWD_INV" -U testuser "$HOST" -- echo after-wait 2>&1 </dev/null)"
 rc=$?
