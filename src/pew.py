@@ -1456,6 +1456,7 @@ def run_host_streaming(host, args, opts, on_line):
 
 
 DEFAULT_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+TS_FORMAT = "%Y%m%d%H%M%S"  # --ts, and --file-timestamp's stamp
 
 
 def effective_timestamp_format(opts):
@@ -1466,9 +1467,9 @@ def effective_timestamp_format(opts):
     if getattr(opts, "strftime", None):
         return opts.strftime
     if getattr(opts, "ts", False):
-        return "%Y%m%d%H%M%S"
+        return TS_FORMAT
     if getattr(opts, "tss", False):
-        return "%Y%m%d%H%M%S.%f"
+        return TS_FORMAT + ".%f"
     if getattr(opts, "timestamp", False):
         return load_pewrc().get("timestamp_format") or DEFAULT_TIMESTAMP_FORMAT
     return None
@@ -3417,6 +3418,13 @@ def build_parser():
         help="Also write each host's output to PREFIX.hostname (appended "
              "to if it exists; see --no-append)",
     )
+    exec_parent.add_argument(
+        "--file-timestamp", "-F", action="store_true",
+        help="Name --log-prefix files PREFIX.YYYYMMDDHHMMSS.hostname (the "
+             "--ts format). The stamp is taken once at startup, so every "
+             "file from one run shares it; --verbose prints it. Needs "
+             "--log-prefix; --no-append makes no difference with it.",
+    )
     append_mode = exec_parent.add_mutually_exclusive_group()
     append_mode.add_argument(
         "--no-append", "-Y", dest="append", action="store_false", default=None,
@@ -3806,6 +3814,15 @@ def main():
 
         if getattr(opts, "append", None) is False and not opts.log_prefix:
             die("--no-append/-Y needs --log-prefix/-y")
+        if getattr(opts, "file_timestamp", False):
+            if not opts.log_prefix:
+                die("--file-timestamp/-F needs --log-prefix/-y")
+            # One stamp for the whole run: every writer builds
+            # PREFIX.hostname from opts.log_prefix, so stamping it here
+            # names every file of this run alike.
+            stamp = datetime.datetime.now().strftime(TS_FORMAT)
+            opts.log_prefix = f"{opts.log_prefix}.{stamp}"
+            info(f"--file-timestamp: {stamp}, writing {opts.log_prefix}.HOSTNAME")
 
         opts.extra_vars = determine_extra_vars(opts.extra_vars)
 

@@ -42,6 +42,7 @@ SCRIPTS=(
     24_shell_wait.sh
     25_only_up.sh
     26_log_no_append.sh
+    27_log_file_timestamp.sh
 )
 $SKIP_STRESS || SCRIPTS+=(stress_10.sh)
 

@@ -681,6 +681,18 @@ host that's skipped at the prompt, down under `--only-up`, or never
 reached after a failure keeps its file from the earlier run. `-Y` without
 `--log-prefix` is an error; `--append` states the default explicitly.
 
+To keep every run's logs side by side instead, add `--file-timestamp`
+(`-F`). Files are then named `PREFIX.YYYYMMDDHHMMSS.hostname`, using the
+`--ts` format. The stamp is taken once when `pew` starts, so every file
+from one run shares it and they sort together. `--verbose` prints the
+stamp. `-F` also needs `--log-prefix`; `-Y` is accepted alongside it but
+makes no difference, since each run's files are new.
+
+```sh
+pew run --hosts webservers --yes -y /tmp/rollout -F -- ./deploy.sh
+ls /tmp/rollout.*    # /tmp/rollout.20261220153012.web1, ...web2, ...
+```
+
 #### Timestamps
 
 Available on `run` and `copy` (the two subcommands with real output to
