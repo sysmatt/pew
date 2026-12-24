@@ -429,6 +429,18 @@ web2
 
 Silent by default — neither flag adds any output unless passed.
 
+### Styled messages
+
+When stderr is a terminal, all of pew's messages (errors, warnings,
+`-v` lines, every subcommand) are styled: an icon and color per kind (`✘`
+error, `▲` warning, a dim `›` for `-v` narration), hostnames and counts
+in bold, and flags, `~/.pewrc` settings and paths in cyan. A long list
+of hosts in an error (a pattern's no-match suggestions, `shell`'s
+"matched N hosts") is laid out in columns. `run`/`copy`'s closing
+`N/M host(s) failed: ...` becomes a red `✘` line. With stderr piped or
+redirected, `$NO_COLOR` set, or `--no-color` passed, you get the same
+plain `pew: warning: ...` text as always, with no escapes.
+
 ## Subcommands
 
 Any unique prefix of a subcommand works in place of its full name:
@@ -1160,7 +1172,8 @@ host that's up never rings. `--no-bell` or `bell=no` turns it off.
 
 `shell` is the interactive one, so it always says what it's doing on
 stderr, no `-v` needed. Its messages start with the name you called it
-by, so `pes: ...` under `pes`. On a terminal they're styled: an icon and
+by, so `pes: ...` under `pes`. On a terminal they're styled (see
+[Styled messages](#styled-messages)), with `shell`'s own icons and
 color per kind of message (`✔` up, `●` a session ending, `↻` a
 countdown, `✘` a failure or error, `▲` a warning, `■` exiting), the
 hostname, durations and counts in bold, exit codes green for 0 and red

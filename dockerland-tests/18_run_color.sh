@@ -32,6 +32,7 @@ HOST="$("$DT_PEW" list -i "$INV" --hosts ubuntu_latest_ssh)"
 
 GREEN=$'\e[32m'
 RED=$'\e[31m'
+BOLD=$'\e[1m'
 RESET=$'\e[0m'
 
 # Run pew on a pseudo-terminal, output (stdout+stderr) on our stdout.
@@ -54,7 +55,9 @@ if [[ "$out" == *"${RED}${HOST}${RESET}:"* ]]; then
 else
     dt::fail "-C failure: got: $(echo "$out" | cat -v)"
 fi
-if [[ "$out" == *"1/1 host(s) failed: ${RED}${HOST}${RESET} (1)"* ]]; then
+# (stderr's a terminal, so the summary is a styled message too: the
+# count bold, each failed host bold inside -C's red.)
+if [[ "$out" == *"host(s) failed: ${RED}${BOLD}${HOST}${RESET}${RESET} (1)"* ]]; then
     dt::pass "-C colors failed hostnames red in the summary, rc uncolored"
 else
     dt::fail "-C summary: got: $(echo "$out" | cat -v)"

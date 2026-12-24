@@ -97,10 +97,11 @@ RESET = "\033[0m"
 TRUTHY = {"1", "yes", "true", "on"}
 
 # Styled messages: an icon and color per kind of message, the words that
-# matter highlighted. Set in main() when stderr is a terminal (and no
-# $NO_COLOR), for `shell` only so far; off, every message is the plain
-# `pew: ...` text it always was, so pipes and logs see no escapes. The
-# icons are all single-column, for status_line()'s width math.
+# matter highlighted (hosts and counts bold, flags/settings/paths cyan).
+# Set in main() for every subcommand when stderr is a terminal (and no
+# $NO_COLOR or --no-color); off, every message is the plain `pew: ...`
+# text it always was, so pipes and logs see no escapes. The icons are all
+# single-column, for status_line()'s width math.
 FANCY = False
 SAY_KINDS = {  # kind: (icon, color, label)
     "error": ("✘", RED + BOLD, "error:"),
@@ -130,6 +131,42 @@ def hl_num(value):
 
 def hl_rc(rc):
     return style(rc, (GREEN if rc == 0 else RED) + BOLD)
+
+
+def hl_code(text):
+    """A flag, a ~/.pewrc setting or a path: something to type or look up."""
+    return style(text, CYAN)
+
+
+def hl_hosts(hosts):
+    return ", ".join(hl_host(h) for h in hosts)
+
+
+def host_columns(names, indent=2):
+    """A multi-line message's list of hosts/groups: one per line, or
+    styled, in as many columns (ls-style, down then across) as fit the
+    terminal next to the message's prefix."""
+    names = list(names)
+    if not FANCY or len(names) < 2:
+        return "\n".join(" " * indent + hl_host(n) for n in names)
+    try:
+        cols = os.get_terminal_size(sys.stderr.fileno()).columns or 80
+    except OSError:
+        cols = 80
+    room = cols - 1 - indent - (len(PROG) + 10)  # say()'s continuation indent
+    width = max(len(n) for n in names) + 2
+    ncols = max(1, min(len(names), (room + 2) // width))
+    nrows = math.ceil(len(names) / ncols)
+    lines = []
+    for r in range(nrows):
+        row = names[r::nrows]
+        cells = [hl_host(n) + " " * (width - len(n)) for n in row[:-1]]
+        lines.append(" " * indent + "".join(cells) + hl_host(row[-1]))
+    return "\n".join(lines)
+
+
+def warn_stopping():
+    warn(f"stopping (pass {hl_code('--continue-on-fail/-X')} to proceed past failures)")
 
 
 def key_hint(key, action):
@@ -173,9 +210,9 @@ def determine_color(opts, default=False):
     Either way it then only applies if stdout is actually a terminal."""
     if opts.color:
         if opts.follow:
-            die("--color/-C can't be combined with --follow/-f")
+            die(f"{hl_code('--color/-C')} can't be combined with {hl_code('--follow/-f')}")
         if opts.quiet:
-            die("--color/-C can't be combined with --quiet/-q")
+            die(f"{hl_code('--color/-C')} can't be combined with {hl_code('--quiet/-q')}")
         wanted = True
     elif opts.color is False or "NO_COLOR" in os.environ:
         wanted = False
@@ -464,7 +501,8 @@ def start_live(hosts, opts, scan=False):
     footer's own colors."""
     style = load_pewrc().get("pretty_style", "unicode")
     if style not in PRETTY_STYLES:
-        warn(f"unknown pretty_style={style!r} in {PEWRC_PATH}, using unicode")
+        warn(f"unknown {hl_code(f'pretty_style={style!r}')} in {hl_code(PEWRC_PATH)}, "
+             f"using unicode")
         style = "unicode"
     color = getattr(opts, "color", None) is not False and "NO_COLOR" not in os.environ
     # Only parallel runs can finish out of order; serial --sort is just
@@ -587,7 +625,7 @@ def load_pewrc():
             if not line or line.startswith("#"):
                 continue
             if "=" not in line:
-                warn(f"{PEWRC_PATH}:{lineno}: ignoring line without '=': {line!r}")
+                warn(f"{hl_code(f'{PEWRC_PATH}:{lineno}')}: ignoring line without '=': {line!r}")
                 continue
             key, _, value = line.partition("=")
             config[key.strip()] = value.strip().strip('"').strip("'")
@@ -619,7 +657,8 @@ def determine_hosts(cli_hosts):
     if from_rc:
         debug(f"hosts from {PEWRC_PATH}: {from_rc}")
         return from_rc
-    die("no HOST or --hosts/-l given, and no hosts_default= set in " + PEWRC_PATH)
+    die(f"no HOST or {hl_code('--hosts/-l')} given, and no {hl_code('hosts_default=')} "
+        f"set in {hl_code(PEWRC_PATH)}")
 
 
 def apply_ansible_config():
@@ -640,7 +679,8 @@ def apply_ansible_config():
     if not config_path:
         return
     if not os.path.isfile(config_path):
-        warn(f"ansible_config in {PEWRC_PATH} does not exist: {config_path}")
+        warn(f"{hl_code('ansible_config')} in {hl_code(PEWRC_PATH)} does not exist: "
+             f"{hl_code(config_path)}")
     debug(f"ANSIBLE_CONFIG from {PEWRC_PATH}: {config_path}")
     os.environ["ANSIBLE_CONFIG"] = config_path
 
@@ -658,7 +698,7 @@ def determine_sort(opts):
     explicit --sort there is an error and ~/.pewrc's sort=yes still sorts
     the launch order but nothing more."""
     if opts.sort and getattr(opts, "parallel", False) and getattr(opts, "follow", False):
-        die("--sort/-r can't be combined with --parallel --follow")
+        die(f"{hl_code('--sort/-r')} can't be combined with {hl_code('--parallel --follow')}")
     if opts.sort is None:
         return load_pewrc().get("sort", "").lower() in TRUTHY
     return opts.sort
@@ -690,7 +730,7 @@ def resolve_hosts(pattern, inventory=None, sort=False, allow_empty=False):
             return []
         die(no_match_message(pattern, inventory))
     hosts = sorted(hosts, key=natural_key) if sort else hosts
-    info(f"resolved {len(hosts)} host(s)")
+    info(f"resolved {hl_num(len(hosts))} host(s)")
     debug(f"host list: {', '.join(hosts)}")
     return hosts
 
@@ -756,8 +796,7 @@ def no_match_message(pattern, inventory):
         similar = similar_names(needles, names)
         if not similar:
             continue
-        msg += f"\nsimilar {label}:"
-        msg += "".join(f"\n  {n}" for n in similar[:SUGGEST_LIMIT])
+        msg += f"\nsimilar {label}:\n" + host_columns(similar[:SUGGEST_LIMIT])
         if len(similar) > SUGGEST_LIMIT:
             msg += f"\n  ... and {len(similar) - SUGGEST_LIMIT} more"
     return msg
@@ -937,7 +976,7 @@ def gather_facts(hosts, keys, opts):
     """
     inventory = determine_inventory(opts.inventory)
     info(f"gathering facts ({', '.join(sorted(set(keys))) if keys else 'all'}) "
-         f"for {len(hosts)} host(s)")
+         f"for {hl_num(len(hosts))} host(s)")
     cmd = ["ansible", ",".join(hosts), "-m", "setup"]
     if keys:
         cmd += ["-a", f"filter={','.join(sorted(set(keys)))}"]
@@ -1035,9 +1074,9 @@ def filter_by_where(hosts, wheres, opts):
     inv_vars = gather_inventory_vars(hosts, opts)
     skipped = controller_side_hosts(hosts, inv_vars)
     if skipped:
-        info(f"{len(skipped)} host(s) use a controller-side connection "
+        info(f"{hl_num(len(skipped))} host(s) use a controller-side connection "
              f"({', '.join(sorted(set(skipped.values())))}): judged on "
-             f"inventory vars only: {', '.join(sorted(skipped, key=natural_key))}")
+             f"inventory vars only: {hl_hosts(sorted(skipped, key=natural_key))}")
     gatherable = [h for h in hosts if h not in skipped]
     facts = gather_facts(gatherable, top_level_keys, opts) if gatherable else {}
 
@@ -1056,11 +1095,12 @@ def filter_by_where(hosts, wheres, opts):
 
     if unreachable:
         hint = "" if DEBUG else " (rerun with --debug to see ansible's output)"
-        warn(f"could not gather facts from {len(unreachable)} host(s), "
-             f"excluded from consideration: {', '.join(sorted(unreachable))}{hint}")
+        warn(f"could not gather facts from {hl_num(len(unreachable))} host(s), "
+             f"excluded from consideration: {hl_hosts(sorted(unreachable))}{hint}")
     if not matched:
-        die("no hosts matched --where filter(s)")
-    info(f"{len(matched)}/{len(hosts)} host(s) matched --where filter(s)")
+        die(f"no hosts matched {hl_code('--where')} filter(s)")
+    info(f"{hl_num(f'{len(matched)}/{len(hosts)}')} host(s) matched "
+         f"{hl_code('--where')} filter(s)")
     return matched
 
 
@@ -1087,8 +1127,8 @@ def do_facts(hosts, opts):
     unreachable = [h for h in gatherable if h not in facts]
     if unreachable:
         hint = "" if DEBUG else " (rerun with --debug to see ansible's output)"
-        warn(f"could not gather facts from {len(unreachable)} host(s): "
-             f"{', '.join(sorted(unreachable))}{hint}")
+        warn(f"could not gather facts from {hl_num(len(unreachable))} host(s): "
+             f"{hl_hosts(sorted(unreachable))}{hint}")
 
     match_any = opts.match or []
     match_keys = opts.match_keys or []
@@ -1130,7 +1170,7 @@ def do_facts(hosts, opts):
                               f"name — facts always win ***")
                     last_top = top
                     print(f"    {p} = {v}")
-            info(f"{host}: {len(shown)}/{len(rows)} {label} matched")
+            info(f"{hl_host(host)}: {hl_num(f'{len(shown)}/{len(rows)}')} {label} matched")
 
     return unreachable
 
@@ -1235,7 +1275,7 @@ def resolve_connections(hosts, opts):
     its inventory name directly, with no extra options.
     """
     inventory = determine_inventory(opts.inventory)
-    info(f"resolving connection variables for {len(hosts)} host(s)")
+    info(f"resolving connection variables for {hl_num(len(hosts))} host(s)")
     template = ("{{ {"
                 + ", ".join(f"'{k}': {expr}" for k, expr in CONNECTION_VARS.items())
                 + "} | to_json }}")
@@ -1274,7 +1314,7 @@ def resolve_connections(hosts, opts):
 
     for host in hosts:
         if host not in connections:
-            warn(f"{host}: could not render connection variables, dialing "
+            warn(f"{hl_host(host)}: could not render connection variables, dialing "
                  f"inventory name directly: {errors.get(host) or 'no result from ansible'}")
             connections[host] = {"address": host}
     debug_json("connections", connections)
@@ -1524,7 +1564,7 @@ def do_run_follow_serial(hosts, args, opts, width):
         if rc != 0:
             failures[host] = failure_detail(rc, note)
             if not opts.continue_on_fail:
-                warn("stopping (pass --continue-on-fail/-X to proceed past failures)")
+                warn_stopping()
                 break
     return failures
 
@@ -1643,7 +1683,7 @@ def do_run(hosts, args, opts):
         if rc != 0:
             failures[host] = failure_detail(rc, note)
             if not opts.continue_on_fail:
-                warn("stopping (pass --continue-on-fail/-X to proceed past failures)")
+                warn_stopping()
                 break
     return failures
 
@@ -1730,7 +1770,7 @@ def prescan(hosts, opts):
     once (or --jobs at a time), even for a serial run: probing changes
     nothing, so there's nothing to confirm. Down hosts are listed in the
     --pretty footer's final line if it's up, else in a warning."""
-    info(f"--only-up: probing {len(hosts)} host(s) with ssh true "
+    info(f"{hl_code('--only-up')}: probing {hl_num(len(hosts))} host(s) with ssh true "
          f"({opts.up_timeout:g}s timeout)")
     t0 = time.monotonic()
     down = {}
@@ -1746,14 +1786,18 @@ def prescan(hosts, opts):
     if LIVE:
         LIVE.note = listed
     elif down and up:
-        warn(f"{len(down)}/{len(hosts)} host(s) down, skipped: {listed}")
-    info(f"--only-up: {len(up)}/{len(hosts)} host(s) up "
-         f"in {format_elapsed(time.monotonic() - t0)}")
+        warn(f"{hl_num(f'{len(down)}/{len(hosts)}')} host(s) down, skipped: "
+             f"{down_list(down, styled=True)}")
+    info(f"{hl_code('--only-up')}: {hl_num(f'{len(up)}/{len(hosts)}')} host(s) up "
+         f"in {hl_num(format_elapsed(time.monotonic() - t0))}")
     return up, down
 
 
-def down_list(down):
-    return ", ".join(f"{h} ({down[h]})" for h in sorted(down, key=natural_key))
+def down_list(down, styled=False):
+    """`host (reason), ...`. styled only for a message: the --pretty
+    footer's final line does its own coloring."""
+    name = hl_host if styled else str
+    return ", ".join(f"{name(h)} ({down[h]})" for h in sorted(down, key=natural_key))
 
 
 # ---------------------------------------------------------------------------
@@ -1814,19 +1858,20 @@ def fixup_ownership(host, target, local_file, opts):
             fields["TARGET"] = path
     if fields is None:
         detail = proc.stderr.strip().splitlines()[-1:] or [f"ssh exit {proc.returncode}"]
-        warn(f"{host}: could not set owner:group or mode on {target}: {detail[0]}")
+        warn(f"{hl_host(host)}: could not set owner:group or mode on {hl_code(target)}: "
+             f"{detail[0]}")
         return
     resolved = fields["TARGET"] or target
     if opts.same and resolved != target:
         # Into a directory is what a DEST means, but never what "push to
         # the identical path" does.
-        warn(f"{host}: {target} is a directory there, so --same put the file "
-             f"inside it: {resolved}")
+        warn(f"{hl_host(host)}: {hl_code(target)} is a directory there, so "
+             f"{hl_code('--same')} put the file inside it: {hl_code(resolved)}")
     target = resolved
     if fields.get("CHMOD_RC") != "0":
-        warn(f"{host}: could not set mode {mode:o} on {target}")
+        warn(f"{hl_host(host)}: could not set mode {mode:o} on {hl_code(target)}")
     if fields.get("CHOWN_RC") != "0":
-        warn(f"{host}: could not set owner:group on {target} "
+        warn(f"{hl_host(host)}: could not set owner:group on {hl_code(target)} "
              f"(owner={owner} group={group})"
              + (f"; mode {mode:o} still applied" if fields.get("CHMOD_RC") == "0" else ""))
 
@@ -1845,7 +1890,7 @@ def build_copy_targets(local_files, remote_path, same):
     """
     for f in local_files:
         if not os.path.isfile(f):
-            die(f"not a regular file: {f} (copy pushes files, not directories)")
+            die(f"not a regular file: {hl_code(f)} (copy pushes files, not directories)")
 
     if same:
         return [(f, f) for f in local_files]
@@ -1920,7 +1965,7 @@ def do_copy(hosts, targets, opts):
             for host, (rc, result) in results(future_to_host, hosts, opts):
                 if rc != 0:
                     failures[host] = None
-                    warn(f"{host}: rsync failed: {result}")
+                    warn(f"{hl_host(host)}: rsync failed: {result}")
                 else:
                     report_success(host, result)
         return failures
@@ -1934,9 +1979,9 @@ def do_copy(hosts, targets, opts):
         rc, result = track(host, copy_host, targets, opts)
         if rc != 0:
             failures[host] = None
-            warn(f"{host}: rsync failed: {result}")
+            warn(f"{hl_host(host)}: rsync failed: {result}")
             if not opts.continue_on_fail:
-                warn("stopping (pass --continue-on-fail/-X to proceed past failures)")
+                warn_stopping()
                 break
         else:
             report_success(host, result)
@@ -1982,7 +2027,7 @@ def diff_host(host, local_file, opts):
 
 def do_diff(hosts, local_file, opts):
     if not os.path.isfile(local_file):
-        die(f"not a regular file: {local_file}")
+        die(f"not a regular file: {hl_code(local_file)}")
 
     width = label_width(hosts)
 
@@ -2001,9 +2046,9 @@ def do_diff(hosts, local_file, opts):
         rc, output = diff_host(host, local_file, opts)
         if rc >= 2:
             failures[host] = None
-            warn(f"{host}: {output}")
+            warn(f"{hl_host(host)}: {output}")
             if not opts.continue_on_fail:
-                warn("stopping (pass --continue-on-fail/-X to proceed past failures)")
+                warn_stopping()
                 break
             continue
         if not opts.quiet:
@@ -2058,9 +2103,9 @@ def resolve_shell_host(pattern, opts):
     if opts.where:
         hosts = filter_by_where(hosts, opts.where, opts)
     if len(hosts) != 1:
-        listing = "\n".join(f"  {hl_host(h)}" for h in hosts)
-        die(f"{pattern!r} matched {len(hosts)} hosts; shell needs exactly one:\n"
-            f"{listing}\nnarrow the pattern (or use --where) to a single host")
+        die(f"{pattern!r} matched {hl_num(len(hosts))} hosts; shell needs exactly one:\n"
+            f"{host_columns(hosts)}\nnarrow the pattern (or use {hl_code('--where')}) "
+            f"to a single host")
     if fuzzy:
         say("info", f"{pattern} → {hl_host(hosts[0])}")
     return hosts[0]
@@ -2608,7 +2653,7 @@ def ping_resolve(host, opts):
     """(hostname, port, proxy, family, sockaddr, error) for one host."""
     config = ssh_config(host, opts)
     if config is None:
-        warn(f"{host}: ssh -G failed, pinging its ansible_host as-is")
+        warn(f"{hl_host(host)}: ssh -G failed, pinging its ansible_host as-is")
         conn = host_connection(host, opts)
         config = {"hostname": conn.get("address") or host,
                   "port": conn.get("port") or "22"}
@@ -3092,8 +3137,8 @@ def determine_slow(opts):
         try:
             return float(value)
         except ValueError:
-            warn(f"slow={value!r} in {PEWRC_PATH} isn't a number of ms, "
-                 f"using {PING_DEFAULT_SLOW_MS:g}")
+            warn(f"{hl_code(f'slow={value!r}')} in {hl_code(PEWRC_PATH)} isn't a number "
+                 f"of ms, using {PING_DEFAULT_SLOW_MS:g}")
     return PING_DEFAULT_SLOW_MS
 
 
@@ -3103,7 +3148,7 @@ def determine_scale(opts):
         return opts.scale
     value = load_pewrc().get("scale", "").lower()
     if value and value not in PING_SCALES:
-        warn(f"unknown scale={value!r} in {PEWRC_PATH} "
+        warn(f"unknown {hl_code(f'scale={value!r}')} in {hl_code(PEWRC_PATH)} "
              f"(one of {', '.join(PING_SCALES)}), using zero")
     return value if value in PING_SCALES else "zero"
 
@@ -3140,22 +3185,22 @@ def do_ping(hosts, opts):
     hosts = sorted(hosts, key=natural_key)
     opts.tcp = opts.tcp or opts.port is not None
     if opts.interval <= 0:
-        die("--interval must be more than 0")
+        die(f"{hl_code('--interval')} must be more than 0")
     opts.slow = determine_slow(opts)
     opts.scale = determine_scale(opts)
     timeout = opts.timeout if opts.timeout is not None else min(1.0, opts.interval)
     targets, skipped = ping_targets(hosts, opts)
     if not targets:
-        die(f"nothing to ping: all {len(skipped)} host(s) are reached through a proxy")
+        die(f"nothing to ping: all {hl_num(len(skipped))} host(s) are reached through a proxy")
     board_mode = sys.stdout.isatty() and not opts.quiet
     color = (opts.color is not False and "NO_COLOR" not in os.environ
              and sys.stdout.isatty())
 
     def warn_skipped():
         if skipped:
-            listed = ", ".join(f"{h} (via {p})" for h, p in
+            listed = ", ".join(f"{hl_host(h)} (via {hl_host(p)})" for h, p in
                                sorted(skipped.items(), key=lambda kv: natural_key(kv[0])))
-            warn(f"skipped {len(skipped)} proxied host(s): {listed}")
+            warn(f"skipped {hl_num(len(skipped))} proxied host(s): {listed}")
 
     label_w = max(len(t.title()) for t in targets)
 
@@ -3743,7 +3788,7 @@ def extract_host_positional(argv, parser):
             is_hosts, consumes_next = scan_option(token, subparser)
             if is_hosts:
                 if host_idx is not None:
-                    die("give hosts either as HOST or --hosts/-l, not both")
+                    die(f"give hosts either as HOST or {hl_code('--hosts/-l')}, not both")
                 hosts_flag = True
             i += 2 if consumes_next else 1
             continue
@@ -3786,6 +3831,9 @@ def main():
         # it: a REMAINDER positional after HOST would swallow any options
         # given after HOST (`pew shell web1 --root -- sudo -i`). The
         # subcommand is always argv[0], the top-level parser has no options.
+        # Styled messages from the start (argv errors included); --no-color
+        # turns them back off once it's parsed.
+        FANCY = sys.stderr.isatty() and "NO_COLOR" not in os.environ
         argv = sys.argv[1:]
         prog_name = os.path.basename(sys.argv[0])
         if prog_name in PROG_ALIASES:
@@ -3800,12 +3848,15 @@ def main():
             split = argv.index("--")
             argv, shell_command = argv[:split], argv[split + 1:]
         opts = parser.parse_args(argv)
+        if getattr(opts, "color", None) is False:
+            FANCY = False
         VERBOSE = opts.verbose
         DEBUG = opts.debug
         pewrc_override = determine_pewrc_path(opts.pewrc)
         if pewrc_override:
             if not os.path.isfile(pewrc_override):
-                warn(f"--pewrc/$PEW_PEWRC path does not exist: {pewrc_override}")
+                warn(f"{hl_code('--pewrc')}/{hl_code('$PEW_PEWRC')} path does not exist: "
+                     f"{hl_code(pewrc_override)}")
             PEWRC_PATH = pewrc_override
         apply_ansible_config()
 
@@ -3813,27 +3864,27 @@ def main():
             return do_groups(opts)
 
         if getattr(opts, "append", None) is False and not opts.log_prefix:
-            die("--no-append/-Y needs --log-prefix/-y")
+            die(f"{hl_code('--no-append/-Y')} needs {hl_code('--log-prefix/-y')}")
         if getattr(opts, "file_timestamp", False):
             if not opts.log_prefix:
-                die("--file-timestamp/-F needs --log-prefix/-y")
+                die(f"{hl_code('--file-timestamp/-F')} needs {hl_code('--log-prefix/-y')}")
             # One stamp for the whole run: every writer builds
             # PREFIX.hostname from opts.log_prefix, so stamping it here
             # names every file of this run alike.
             stamp = datetime.datetime.now().strftime(TS_FORMAT)
             opts.log_prefix = f"{opts.log_prefix}.{stamp}"
-            info(f"--file-timestamp: {stamp}, writing {opts.log_prefix}.HOSTNAME")
+            info(f"{hl_code('--file-timestamp')}: {hl_num(stamp)}, writing "
+                 f"{hl_code(f'{opts.log_prefix}.HOSTNAME')}")
 
         opts.extra_vars = determine_extra_vars(opts.extra_vars)
 
         if opts.action == "shell":
             # No hosts_default= fallback: a shell names its target explicitly.
             if opts.target and opts.hosts:
-                die("give the host either as HOST or --hosts/-l, not both")
-            FANCY = sys.stderr.isatty() and "NO_COLOR" not in os.environ
+                die(f"give the host either as HOST or {hl_code('--hosts/-l')}, not both")
             pattern = opts.target or opts.hosts
             if not pattern:
-                die("shell needs a HOST (or --hosts/-l)")
+                die(f"shell needs a HOST (or {hl_code('--hosts/-l')})")
             host = resolve_shell_host(pattern, opts)
             opts.connections = resolve_connections([host], opts)
             return do_shell(host, shell_command, opts)
@@ -3881,15 +3932,15 @@ def main():
             elif opts.action == "copy":
                 if opts.same:
                     if not opts.paths:
-                        die("--same needs at least one source file")
+                        die(f"{hl_code('--same')} needs at least one source file")
                     local_files, remote_path = opts.paths, None
                     for f in local_files:
                         if not os.path.isabs(f):
-                            die(f"--same requires absolute paths: {f}")
+                            die(f"{hl_code('--same')} requires absolute paths: {hl_code(f)}")
                 else:
                     if len(opts.paths) < 2:
                         die("copy needs at least one local file and a remote destination "
-                            "path (SOURCE... DEST) — or pass --same to push each file to "
+                            f"path (SOURCE... DEST) — or pass {hl_code('--same')} to push each file to "
                             "its identical path on the remote host")
                     local_files, remote_path = opts.paths[:-1], opts.paths[-1]
                 targets = build_copy_targets(local_files, remote_path, opts.same)
@@ -3897,17 +3948,17 @@ def main():
             if (opts.action in ("run", "copy")
                     and determine_only_up(opts, "only_up" in alias_defaults)):
                 if opts.up_timeout <= 0:
-                    die("--up-timeout must be more than 0 seconds")
+                    die(f"{hl_code('--up-timeout')} must be more than 0 seconds")
                 if opts.dry_run:
-                    info("--only-up: no pre-scan for --dry-run")
+                    info(f"{hl_code('--only-up')}: no pre-scan for {hl_code('--dry-run')}")
                 else:
                     with contextlib.ExitStack() as scan:
                         if pretty:
                             LIVE = scan.enter_context(start_live(hosts, opts, scan=True))
                         hosts, down = prescan(hosts, opts)
                     if not hosts:
-                        die(f"--only-up: no hosts up ({len(down)} probed)"
-                            + ("" if pretty else f": {down_list(down)}"))
+                        die(f"{hl_code('--only-up')}: no hosts up ({hl_num(len(down))} probed)"
+                            + ("" if pretty else f": {down_list(down, styled=True)}"))
 
             if pretty:
                 LIVE = stack.enter_context(start_live(hosts, opts))
@@ -3919,11 +3970,14 @@ def main():
                 failures = do_diff(hosts, opts.local_file, opts)
 
             if failures:
+                # -C's red names; styled, bold too, on a red ✘ line (the
+                # --pretty footer's final line follows, if it's up).
                 color = getattr(opts, "color_err", False)
                 listed = ", ".join(
-                    paint(h, 1, color) + (f" ({failures[h]})" if failures[h] else "")
+                    paint(hl_host(h), 1, color) + (f" ({failures[h]})" if failures[h] else "")
                     for h in sorted(failures, key=natural_key))
-                warn(f"{len(failures)}/{len(hosts)} host(s) failed: {listed}")
+                say("fail" if FANCY else "warning",
+                    f"{hl_num(f'{len(failures)}/{len(hosts)}')} host(s) failed: {listed}")
                 return 1
             return 0
     except KeyboardInterrupt:

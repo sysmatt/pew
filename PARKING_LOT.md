@@ -3,25 +3,11 @@
 Ideas agreed on in principle but deferred. Not commitments; revisit
 before building any of them.
 
-## Styled messages beyond `shell`
+## Styled messages: what's left
 
-`shell`/`pes` has styled messages (icons, color, highlighting; the
-`say()`/`hl_*()` helpers in `src/pew.py`, on when stderr is a terminal
-and `$NO_COLOR` isn't set). Rolling the same treatment out to the rest:
+Styled messages are on for every subcommand (when stderr is a terminal,
+with no `$NO_COLOR` or `--no-color`). Still open:
 
-- **Turn it on for every subcommand.** Set `FANCY` in `main()` for all
-  actions, not just `shell`. The ~75 `die()`/`warn()`/`info()` calls
-  pick it up for free; the work is adding `hl_host()`/`hl_num()` to the
-  messages that name hosts or counts.
-- **`run`/`copy` failure summary.** `warning: 2/12 host(s) failed: a,b`
-  becomes a red `✘` line with the failed hosts bold, matching the
-  `--pretty` footer's final status line.
-- **`--continue-on-fail` hint.** `stopping (pass --continue-on-fail/-X
-  ...)`: the flag in cyan.
-- **Settings and paths in cyan** (`pretty_style=`, `~/.pewrc` paths)
-  in pewrc warnings.
-- **Host lists in columns** for long multi-line errors (no-match
-  suggestions, too-many-matches), instead of one per line.
 - **Verbose by default everywhere?** `shell` always shows its messages;
   open question whether `run`/`copy`/`ping` should too, now that the dim
   `›` info lines are less noisy. Would need a way to turn it back off
@@ -30,4 +16,28 @@ and `$NO_COLOR` isn't set). Rolling the same treatment out to the rest:
   (❌ ⚠️ ✅ 🔌 🛑). Skipped for now: double-width glyphs complicate the
   status line's width math.
 - **A `messages=plain` pewrc setting**, if styled output ever needs
-  turning off on a terminal without setting `$NO_COLOR` globally.
+  turning off on a terminal for good. `--no-color` already does it for
+  one run, without setting `$NO_COLOR` globally.
+- **Repeated pewrc warnings.** A bad `~/.pewrc` line is warned about on
+  every `load_pewrc()` call (5-6 times per `run`). That's older than the
+  styling, but more noticeable now. Parse it once and cache the result.
+
+## A library API and `run --json`
+
+Other programs (sysmatt-deploy's `scripts/headscalectl` first) want to
+run remote commands through pew and get data back, not a terminal
+display. Today everything takes the argparse `opts` namespace (~180
+attributes), errors `sys.exit` via `die()`, output is printed and
+coloured, and `run_host()` merges stderr into stdout, so a warning
+lands inside a JSON payload a caller wants to parse. The pieces exist
+(`resolve_hosts`, `resolve_connections`, `ssh_argv`, `run_host`).
+
+- **`pew.api`**: e.g. `run(pattern, argv, timeout=, parallel=) ->
+  [Result(host, rc, stdout, stderr, note, elapsed)]`. Raises exceptions,
+  never prints, keeps stdout and stderr apart; inventory and connection
+  rendering (ansible_host/user/port/key) the same as the CLI.
+- **`pew run --json`** on top of it: the stable contract for shell and
+  non-Python callers, and the way around the import path (pew lives in
+  its own pipx venv, so `import pew` fails from another project's script).
+- Then headscalectl's one `remote()` helper (plain ssh today) switches
+  to it.
