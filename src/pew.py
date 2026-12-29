@@ -1047,6 +1047,10 @@ def gather_inventory_vars(hosts, opts):
 # target and are gathered as usual.
 CONTROLLER_SIDE_CONNECTIONS = {"local", "network_cli", "httpapi", "netconf"}
 
+# The network devices among them: no POSIX shell to run --tty's setup in.
+# `local` is an ordinary machine.
+NETWORK_CONNECTIONS = CONTROLLER_SIDE_CONNECTIONS - {"local"}
+
 
 def controller_side_hosts(hosts, inv_vars):
     """{host: connection} for hosts whose inventory ansible_connection is
@@ -1263,12 +1267,13 @@ CONNECTION_VARS = {
     "key": "ansible_ssh_private_key_file | default('')",
     "common_args": "ansible_ssh_common_args | default('')",
     "extra_args": "ansible_ssh_extra_args | default('')",
+    "connection": "ansible_connection | default('')",
 }
 
 
 def resolve_connections(hosts, opts):
-    """Returns {host: {address, port, user, key, common_args, extra_args}}
-    rendered per host via a local `ansible -m debug` (no SSH connection).
+    """Returns {host: {<CONNECTION_VARS key>: value}} rendered per host via
+    a local `ansible -m debug` (no SSH connection).
 
     A host whose variables fail to render (e.g. an undefined variable in
     its ansible_host template) is warned about and falls back to dialing
@@ -1412,22 +1417,33 @@ def tty_setup(cols):
             f"export COLUMNS={cols} PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=cat;")
 
 
+def host_tty_cols(host, opts):
+    """Columns for this host's remote pty, None for no pty. The soft
+    defaults (~/.pewrc, pez) leave out network devices: tty_setup() needs a
+    POSIX shell, and RouterOS hangs on it. An explicit --tty applies to
+    every host."""
+    connection = host_connection(host, opts).get("connection", "").rsplit(".", 1)[-1]
+    if connection in NETWORK_CONNECTIONS and not opts.tty:
+        return None
+    return getattr(opts, "tty_cols", None)
+
+
 def run_argv(host, args, opts):
     """ssh argv for `run`. With --tty: -tt (forced, since pew's stdin isn't
     a terminal) and LogLevel=ERROR, which drops the "Connection to ...
     closed." line ssh prints after a pty session but keeps real errors.
     Both go after the host's own options, so its ssh args can override."""
     argv = ssh_argv(host, opts)
-    cols = getattr(opts, "tty_cols", None)
+    cols = host_tty_cols(host, opts)
     if cols:
         argv = argv[:-1] + ["-tt", "-o", "LogLevel=ERROR", argv[-1], tty_setup(cols)]
     return argv + substitute(args, host)
 
 
-def run_stdin(opts):
+def run_stdin(host, opts):
     """No stdin under --tty: ssh -tt on pew's own terminal would put it in
     raw mode, and parallel hosts would leave it that way."""
-    return subprocess.DEVNULL if getattr(opts, "tty_cols", None) else None
+    return subprocess.DEVNULL if host_tty_cols(host, opts) else None
 
 
 # ---------------------------------------------------------------------------
@@ -1443,7 +1459,7 @@ def run_host(host, args, opts):
     debug_cmd(argv)
     try:
         proc = subprocess.run(
-            argv, stdin=run_stdin(opts), stdout=subprocess.PIPE,
+            argv, stdin=run_stdin(host, opts), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, timeout=opts.timeout,
         )
         return proc.returncode, proc.stdout, None
@@ -1468,7 +1484,7 @@ def run_host_streaming(host, args, opts, on_line):
     debug_cmd(argv)
     try:
         proc = subprocess.Popen(
-            argv, stdin=run_stdin(opts), stdout=subprocess.PIPE,
+            argv, stdin=run_stdin(host, opts), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True,
         )
     except FileNotFoundError:
@@ -3548,7 +3564,9 @@ def build_parser():
              "width is pew's terminal minus the host prefix, so lines don't "
              "wrap; pagers are set to cat. Needs a POSIX shell on the remote "
              "end. Default from ~/.pewrc's tty=yes (only when stdout is a "
-             "terminal); $NO_COLOR turns that default off.",
+             "terminal, and not for network devices such as "
+             "ansible_connection=network_cli); $NO_COLOR turns that default "
+             "off.",
     )
     tty_mode.add_argument(
         "--no-tty", dest="tty", action="store_false",

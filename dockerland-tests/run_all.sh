@@ -43,6 +43,7 @@ SCRIPTS=(
     25_only_up.sh
     26_log_no_append.sh
     27_log_file_timestamp.sh
+    28_tty_network_devices.sh
 )
 $SKIP_STRESS || SCRIPTS+=(stress_10.sh)
 

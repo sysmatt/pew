@@ -475,8 +475,8 @@ soft way `color=yes`, `pretty=yes` and `tty=yes` in `~/.pewrc` do, not
 as literal flags. So `pez web -f ...` and `pez web -q ...` still work
 (just without hostname color), `--no-color`, `--no-pretty`, `--no-tty`,
 `--no-only-up` and `$NO_COLOR` turn them off, and piped output stays
-plain. Use `--no-tty` for hosts
-without a POSIX shell, such as network gear.
+plain. Network gear is left off the tty by itself, see
+[`--tty`](#--tty--a-remote-terminal-so-tools-keep-their-color).
 
 It's keyed on the name pew was invoked as, so it works the same for the
 pipx entry points and for a symlink to `./pew` (see **Install**).
@@ -803,8 +803,10 @@ stty -onlcr cols N 2>/dev/null; export COLUMNS=N PAGER=cat GIT_PAGER=cat SYSTEMD
 which sets the size, stops the terminal turning each newline into
 CR-LF, and swaps pagers for `cat`. Without the last part, `git log` or
 `journalctl` would wait in `less` for a keypress that never comes. The
-prefix needs a POSIX shell on the remote end, so leave `--tty` off for
-hosts without one, such as network gear.
+prefix needs a POSIX shell on the remote end, which network gear doesn't
+have: a MikroTik hangs on it. So `tty=yes` and `pez` skip the tty for
+hosts whose `ansible_connection` is `network_cli`, `httpapi` or
+`netconf`. Use `--no-tty` for any other host without a POSIX shell.
 
 Things that change on a tty:
 
@@ -826,8 +828,8 @@ comes through line by line as well, which suits `--follow`.
 To have it on by default, put `tty=yes` in `~/.pewrc`. That default,
 like the one `pez` sets, only applies when stdout is a terminal, and
 `$NO_COLOR` turns it off. `--no-tty` turns it off for a single run. An
-explicit `--tty` always applies, even when you pipe the output, in which
-case the escape codes go into the pipe too.
+explicit `--tty` always applies, to network gear too, and even when you
+pipe the output, in which case the escape codes go into the pipe too.
 
 #### `--only-up` — skip hosts that are down
 
