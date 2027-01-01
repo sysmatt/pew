@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests: pew run --tty/-T (ssh -tt with a remote stty/pager prefix), the
 # remote pty's width (pew's terminal minus the host prefix, $COLUMNS off a
-# terminal, never below 40), stdin at /dev/null, no "Connection to ...
-# closed." noise, rc/timeout pass-through, --follow, and the soft defaults
+# terminal, never below 40), stdin at /dev/null, who gets the keyboard
+# without -T (not --parallel runs), no "Connection to ... closed." noise, rc/timeout pass-through, --follow, and the soft defaults
 # from ~/.pewrc's tty=yes and the pez alias (terminal only, $NO_COLOR and
 # --no-tty turn them off).
 #
@@ -95,6 +95,15 @@ check "pagers are cat" "$out" "$HOST: cat cat cat"
 out="$(echo piped | HOME="$FAKE_HOME" "$DT_PEW" run "${IARGS[@]}" -T -- 'read -t 2 x; echo "got=$x"' 2>&1)"
 check "-T reads stdin from /dev/null" "$out" "$HOST: got="
 check_not "-T doesn't pass pew's stdin through" "$out" "piped"
+
+# --- without -T: a serial run gets the keyboard, a parallel one doesn't ---
+# Parallel ssh processes sharing a terminal could hang on it. "typed" waits
+# in the terminal until something reads it.
+typed() { HOME="$FAKE_HOME" on_tty 100 "$DT_PEW" run "${IARGS[@]}" "$@" -- 'read -t 5 x; echo "got=$x."' < <(echo typed; sleep 7); }
+check "a serial run gets the keyboard" "$(typed)" "got=typed."
+check "a --parallel run doesn't" "$(typed --parallel)" "got=."
+out="$(echo piped | HOME="$FAKE_HOME" "$DT_PEW" run "${IARGS[@]}" --parallel -- cat 2>&1)"
+check "a pipe still reaches a --parallel run" "$out" "$HOST: piped"
 
 # --- rc, timeout and --follow pass through ---
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${IARGS[@]}" -T -- 'exit 3' 2>&1)"

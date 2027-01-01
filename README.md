@@ -624,6 +624,11 @@ ask "run on this host?" one at a time when they're all launched at
 once) — by default, output is buffered per host and printed as each one
 finishes, so lines from different hosts never get interleaved mid-line.
 
+The commands of a `--parallel` run get no keyboard input: hosts can't
+share one keyboard, and trying to could leave the run hanging. A pipe or
+file into `pew` still gets through. To type something into a command, run
+it on one host at a time, or use `pew shell`.
+
 #### `--sort` — hostname order
 
 `--sort`/`-r` processes hosts in natural hostname order, where digit

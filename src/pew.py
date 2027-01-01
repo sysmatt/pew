@@ -1554,9 +1554,12 @@ def run_argv(host, args, opts):
 def run_stdin(host, opts):
     """No stdin under --tty: ssh -tt on pew's own terminal would put it in
     raw mode, and parallel hosts would leave it that way. Nor the keyboard
-    under --agent: ssh would swallow the next commands of a pasted list. A
-    pipe or file still gets through."""
-    if host_tty_cols(host, opts) or (opts.agent and sys.stdin.isatty()):
+    under --parallel: two ssh sharing it can both go to read one keypress,
+    and the one that gets nothing hangs there, its host's output unread.
+    Nor under --agent: ssh would swallow the next commands of a pasted
+    list. A pipe or file still gets through."""
+    keyboard = sys.stdin.isatty() and (opts.parallel or opts.agent)
+    if host_tty_cols(host, opts) or keyboard:
         return subprocess.DEVNULL
     return None
 
