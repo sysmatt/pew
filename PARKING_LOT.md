@@ -41,3 +41,11 @@ lands inside a JSON payload a caller wants to parse. The pieces exist
   its own pipx venv, so `import pew` fails from another project's script).
 - Then headscalectl's one `remote()` helper (plain ssh today) switches
   to it.
+
+## Pulling remote files, with an `--agent` mode
+
+The reverse of `pew copy`: fetch a file from each host into a local
+directory, one copy per host. With `--agent DIR`, as on `run`: a new
+folder per run and a `SUMMARY` saying which hosts delivered, which
+didn't have the file, and which were down. Name still open (`pew fetch`,
+`pew pull`).

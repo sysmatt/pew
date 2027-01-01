@@ -705,6 +705,54 @@ pew run --hosts webservers --yes -y /tmp/rollout -F -- ./deploy.sh
 ls /tmp/rollout.*    # /tmp/rollout.20261220153012.web1, ...web2, ...
 ```
 
+#### `--agent DIR` — save a run for a script or an AI agent
+
+```sh
+pez webservers --agent ~/results -- systemctl is-active nginx
+```
+
+Your screen stays as usual, footer and colored hostnames included, while
+the output is also saved in a form that's easy for a program to read.
+Each run gets a folder of its own, so the same `DIR` works every time and
+nothing is overwritten:
+
+```
+~/results/20270101103015/SUMMARY
+~/results/20270101103015/web1.example.com
+~/results/20270101103015/web2.example.com
+```
+
+Each host that ran has a file with its output. `SUMMARY` has what the
+files can't show: the command, when it ran, how it went on every host,
+and which hosts didn't run at all.
+
+```
+command:  systemctl is-active nginx
+started:  2027-01-01 10:30:15
+ended:    2027-01-01 10:30:19
+state:    finished
+hosts:    1 ok, 1 failed, 1 down
+
+web1.example.com  ok           exit 0
+web2.example.com  failed       exit 3
+web3.example.com  down         timeout
+```
+
+- `state` is `unfinished` while it runs, and stays that way if `pew` is
+  killed. After Ctrl-C it's `interrupted`.
+- A host is `ok`, `failed`, `down` (see `--only-up`), `skipped` (at the
+  prompt), `interrupted`, or `not run`.
+- To make the output plain, the command runs without a remote terminal
+  (also as `pez`), with `NO_COLOR=1` and `COLUMNS=200` set. Network
+  devices get the command alone, as with `--tty`. It runs only once, so
+  its output is plain on your screen too.
+- It gets no keyboard input. A pipe into `pew` still works.
+- A second run in the same second gets `-2` after the time. Only you can
+  open the folders.
+- **The command is saved as you typed it**, so don't put a password in it.
+- It can't be combined with `--tty`, `--log-prefix`, `--file-timestamp`,
+  `--no-append` or `--append`. With `--dry-run` nothing is saved.
+
 #### Timestamps
 
 Available on `run` and `copy` (the two subcommands with real output to

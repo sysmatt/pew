@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import difflib
 import errno
+import functools
 import grp
 import json
 import math
@@ -527,6 +528,8 @@ def skip_host(host):
     out(f"*** {host}: SKIPPED ***")
     if LIVE:
         LIVE.skipped(host)
+    if AGENT:
+        AGENT.record(host, "skipped", "at the prompt")
 
 
 def paused():
@@ -557,8 +560,108 @@ def cancel_on_interrupt(ex):
     except KeyboardInterrupt:
         if LIVE:
             LIVE.interrupt()
+        if AGENT:
+            AGENT.interrupted = True
         ex.shutdown(wait=False, cancel_futures=True)
         raise
+
+
+# ---------------------------------------------------------------------------
+# --agent: a folder per run with each host's output and a SUMMARY, for a
+# script or an AI agent to read while the screen keeps its colors.
+# ---------------------------------------------------------------------------
+
+AGENT = None  # this run's AgentRun, entered in main()
+AGENT_COLS = 200
+
+
+class AgentRun:
+    """DIR/YYYYMMDDHHMMSS/, holding a file per host that ran and SUMMARY.
+
+    SUMMARY is rewritten whenever a host changes state and says
+    `unfinished` until the run is over, so a pew that got killed can't
+    leave one that looks complete."""
+
+    def __init__(self, base, hosts, command):
+        self.command = command
+        self.hosts = dict.fromkeys(hosts, ("not run", ""))
+        self.start = datetime.datetime.now()
+        self.interrupted = False
+        self.lock = threading.Lock()
+        os.makedirs(base, exist_ok=True)
+        stamp = os.path.join(base, self.start.strftime(TS_FORMAT))
+        self.folder, n = stamp, 1
+        while True:
+            try:
+                os.mkdir(self.folder, 0o700)  # output may be sensitive
+                break
+            except FileExistsError:
+                n += 1
+                self.folder = f"{stamp}-{n}"
+
+    def __enter__(self):
+        self.write("unfinished")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        global AGENT
+        AGENT = None
+        with self.lock:
+            for host, (state, detail) in self.hosts.items():
+                if state == "running":
+                    self.hosts[host] = ("interrupted", "")
+                elif state in ("ok", "failed") and not os.path.exists(self.path(host)):
+                    # Ctrl-C between a host finishing and its turn to print
+                    self.hosts[host] = (state, f"{detail}, output not saved")
+            self.write("interrupted" if exc_type is KeyboardInterrupt else "finished")
+        say("info", f"output and SUMMARY in {hl_code(self.folder)}")
+        return False
+
+    def path(self, host):
+        return os.path.join(self.folder, host)
+
+    def record(self, host, state, detail=""):
+        with self.lock:
+            self.hosts[host] = (state, detail)
+            self.write("unfinished")
+
+    def finished(self, host, rc, note):
+        if self.interrupted:
+            self.record(host, "interrupted")
+        else:
+            self.record(host, "failed" if rc else "ok",
+                        f"exit {rc}" + (f", {note}" if note else ""))
+
+    def write(self, state):
+        counts = collections.Counter(s for s, _ in self.hosts.values())
+        ended = "" if state == "unfinished" else f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
+        lines = ["command:  " + self.command.replace("\n", "\n" + " " * 10),
+                 f"started:  {self.start:%Y-%m-%d %H:%M:%S}",
+                 f"ended:    {ended or '-'}",
+                 f"state:    {state}",
+                 "hosts:    " + ", ".join(f"{n} {s}" for s, n in counts.items()),
+                 ""]
+        width = label_width(self.hosts)
+        lines += [f"{h:<{width}}  {s:<11}  {d}".rstrip() for h, (s, d) in self.hosts.items()]
+        # Renamed into place, so nobody reads half a SUMMARY.
+        new = os.path.join(self.folder, ".SUMMARY.new")
+        with open(new, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(new, os.path.join(self.folder, "SUMMARY"))
+
+
+def agent_recorded(fn):
+    """Report a run_host function's start and result to --agent's SUMMARY.
+    Its result starts with the exit status and ends with the note."""
+    @functools.wraps(fn)
+    def wrapper(host, *args):
+        if AGENT:
+            AGENT.record(host, "running")
+        result = fn(host, *args)
+        if AGENT:
+            AGENT.finished(host, result[0], result[-1])
+        return result
+    return wrapper
 
 
 # ---------------------------------------------------------------------------
@@ -1417,13 +1520,18 @@ def tty_setup(cols):
             f"export COLUMNS={cols} PAGER=cat GIT_PAGER=cat SYSTEMD_PAGER=cat;")
 
 
+def is_network_device(host, opts):
+    """No POSIX shell there, so nothing may go in front of the command."""
+    connection = host_connection(host, opts).get("connection", "").rsplit(".", 1)[-1]
+    return connection in NETWORK_CONNECTIONS
+
+
 def host_tty_cols(host, opts):
     """Columns for this host's remote pty, None for no pty. The soft
     defaults (~/.pewrc, pez) leave out network devices: tty_setup() needs a
     POSIX shell, and RouterOS hangs on it. An explicit --tty applies to
     every host."""
-    connection = host_connection(host, opts).get("connection", "").rsplit(".", 1)[-1]
-    if connection in NETWORK_CONNECTIONS and not opts.tty:
+    if is_network_device(host, opts) and not opts.tty:
         return None
     return getattr(opts, "tty_cols", None)
 
@@ -1437,13 +1545,20 @@ def run_argv(host, args, opts):
     cols = host_tty_cols(host, opts)
     if cols:
         argv = argv[:-1] + ["-tt", "-o", "LogLevel=ERROR", argv[-1], tty_setup(cols)]
+    elif opts.agent and not is_network_device(host, opts):
+        # Without a terminal most programs assume 80 columns and cut lines.
+        argv = argv + [f"export NO_COLOR=1 COLUMNS={AGENT_COLS};"]
     return argv + substitute(args, host)
 
 
 def run_stdin(host, opts):
     """No stdin under --tty: ssh -tt on pew's own terminal would put it in
-    raw mode, and parallel hosts would leave it that way."""
-    return subprocess.DEVNULL if host_tty_cols(host, opts) else None
+    raw mode, and parallel hosts would leave it that way. Nor the keyboard
+    under --agent: ssh would swallow the next commands of a pasted list. A
+    pipe or file still gets through."""
+    if host_tty_cols(host, opts) or (opts.agent and sys.stdin.isatty()):
+        return subprocess.DEVNULL
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1454,6 +1569,7 @@ def substitute(args, host):
     return [a.replace("{}", host) for a in args]
 
 
+@agent_recorded
 def run_host(host, args, opts):
     argv = run_argv(host, args, opts)
     debug_cmd(argv)
@@ -1469,6 +1585,7 @@ def run_host(host, args, opts):
         return 127, "", "ssh not found on PATH"
 
 
+@agent_recorded
 def run_host_streaming(host, args, opts, on_line):
     """Like run_host, but calls on_line(line) for each line of output as it
     arrives instead of buffering and returning it all at once. Returns
@@ -1550,13 +1667,17 @@ def log_mode(opts):
     return "w" if getattr(opts, "append", None) is False else "a"
 
 
+def log_path(log_prefix, host):
+    return AGENT.path(host) if AGENT else f"{log_prefix}.{host}"
+
+
 def open_log(opts, host):
     # buffering=1 (line-buffered) so --log-prefix files are flushed on every
     # line, not just on close — the whole point of pairing this with
     # --follow is that `tail -f PREFIX.hostname` works while it's running.
     if not opts.log_prefix:
         return None
-    return open(f"{opts.log_prefix}.{host}", log_mode(opts), buffering=1)
+    return open(log_path(opts.log_prefix, host), log_mode(opts), buffering=1)
 
 
 def do_run_follow_serial(hosts, args, opts, width):
@@ -1627,7 +1748,7 @@ def do_run_follow_parallel(hosts, args, opts, width):
 def emit(host, output, quiet, multiline, log_prefix, width=0, opts=None, rc=None):
     # Log files stay clean on purpose — timestamps (if any) are terminal-only.
     if log_prefix:
-        with open(f"{log_prefix}.{host}", log_mode(opts)) as f:
+        with open(log_path(log_prefix, host), log_mode(opts)) as f:
             f.write(output)
             if output and not output.endswith("\n"):
                 f.write("\n")
@@ -3573,6 +3694,15 @@ def build_parser():
         help="No remote pseudo-terminal, overriding ~/.pewrc's tty=",
     )
     run_p.add_argument(
+        "--agent", metavar="DIR",
+        help="Save the run for a script or an AI agent to read: a new folder "
+             "DIR/YYYYMMDDHHMMSS with one file of output per host, and "
+             "SUMMARY, with the command as typed (mind passwords) and each "
+             "host's exit status. The command gets no remote "
+             "pseudo-terminal, and NO_COLOR=1, so its output is plain. "
+             "Replaces --log-prefix, --file-timestamp and --no-append.",
+    )
+    run_p.add_argument(
         "command", nargs=argparse.REMAINDER,
         help="Command to run. Use {} as a hostname placeholder. "
              "Put -- before it if it has its own flags.",
@@ -3842,7 +3972,7 @@ def expand_subcommand(word, names):
 
 
 def main():
-    global VERBOSE, DEBUG, PEWRC_PATH, LIVE, PROG, FANCY
+    global VERBOSE, DEBUG, PEWRC_PATH, LIVE, PROG, FANCY, AGENT
     try:
         parser = build_parser()
         # shell's command is split off at the first -- before argparse sees
@@ -3880,6 +4010,17 @@ def main():
 
         if opts.action == "groups":
             return do_groups(opts)
+
+        if getattr(opts, "agent", None) is not None:
+            if not opts.agent:
+                die(f"{hl_code('--agent')} needs a directory")  # an unset $D
+            for flag, given in (("--tty/-T", opts.tty), ("--log-prefix/-y", opts.log_prefix),
+                                ("--file-timestamp/-F", opts.file_timestamp),
+                                ("--no-append/-Y", opts.append is False),
+                                ("--append", opts.append)):
+                if given:
+                    die(f"{hl_code('--agent')} can't be combined with {hl_code(flag)}")
+            opts.tty = False
 
         if getattr(opts, "append", None) is False and not opts.log_prefix:
             die(f"{hl_code('--no-append/-Y')} needs {hl_code('--log-prefix/-y')}")
@@ -3946,6 +4087,13 @@ def main():
                 opts.color_out = color
                 opts.color_err = color and sys.stderr.isatty()
                 opts.tty_on = determine_tty(opts, "tty" in alias_defaults)
+                if opts.agent and not opts.dry_run:
+                    # First on the stack, so its message comes last.
+                    try:
+                        AGENT = stack.enter_context(AgentRun(opts.agent, hosts, " ".join(command)))
+                    except OSError as e:
+                        die(f"{hl_code('--agent')}: can't write to {hl_code(opts.agent)}: {e.strerror}")
+                    opts.log_prefix = AGENT.folder
 
             elif opts.action == "copy":
                 if opts.same:
@@ -3974,6 +4122,9 @@ def main():
                         if pretty:
                             LIVE = scan.enter_context(start_live(hosts, opts, scan=True))
                         hosts, down = prescan(hosts, opts)
+                    if AGENT:
+                        for h, reason in down.items():
+                            AGENT.record(h, "down", reason)
                     if not hosts:
                         die(f"{hl_code('--only-up')}: no hosts up ({hl_num(len(down))} probed)"
                             + ("" if pretty else f": {down_list(down, styled=True)}"))
