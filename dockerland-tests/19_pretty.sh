@@ -4,9 +4,9 @@
 # pretty=yes or as pez, off via --no-pretty - and the final status line
 # it leaves behind.
 #
-# No containers needed: a fake ssh on PATH runs each "remote" command
-# locally (bad.example.test exits 255), and script(1) gives pew a
-# pseudo-terminal. That captures the raw byte stream, footer redraws and
+# One container under three names: good1 and good2 are its real address,
+# bad is a port nothing listens on, so ssh exits 255. script(1) gives pew
+# a pseudo-terminal. That captures the raw byte stream, footer redraws and
 # all, so these check for the footer's escapes and text, not for what the
 # screen ends up showing.
 set -u  # NOT pipefail: echo "$x" | grep -q early-exits on a match, SIGPIPE-killing echo,
@@ -14,34 +14,40 @@ set -u  # NOT pipefail: echo "$x" | grep -q early-exits on a match, SIGPIPE-kill
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
 
+CONTAINERS=()
 LOCAL_TMP="/tmp/pew-pretty-test-$$"
 FAKE_HOME="$LOCAL_TMP/fakehome"
 BIN="$LOCAL_TMP/bin"
-trap 'rm -rf "$LOCAL_TMP"' EXIT
+cleanup() {
+    dt::cleanup "${CONTAINERS[@]}"
+    rm -rf "$LOCAL_TMP"
+}
+trap cleanup EXIT
 mkdir -p "$FAKE_HOME" "$BIN"
 ln -s "$DT_PEW" "$BIN/pez"
 
-cat > "$BIN/ssh" <<'SSH'
-#!/bin/bash
-# Skip ssh options, take the first non-option as the host, run the rest.
-while [ $# -gt 0 ]; do
-    case "$1" in -o|-p|-l|-i|-F) shift 2;; -*) shift;; *) host="${1#*@}"; shift; break;; esac
-done
-sleep 0.5
-[ "$host" = bad.example.test ] && { echo "bad broke"; exit 255; }
-eval "$*"
-SSH
-chmod +x "$BIN/ssh"
-export PATH="$BIN:$PATH"
+dt::log "bringing up one ubuntu ssh container..."
+UBUNTU="$(dt::up ubuntu-latest-ssh.toml)" || exit 1
+CONTAINERS+=("$UBUNTU")
 
+DT_INV="$(dt::generate_inventory)"
+eval "$(dt::activate_cmd)"
+HOST="$(dt::inventory_name "$UBUNTU" "$DT_INV")" || exit 1
+IP="$(awk -v h="$HOST" '$1 == h { sub("ansible_host=", "", $2); print $2; exit }' "$DT_INV")"
+
+# The names below, with dockerland's own connection settings ([pew:vars]).
 INV="$LOCAL_TMP/inventory.ini"
-cat > "$INV" <<'INI'
+cat > "$INV" <<INI
 [lab]
-good1.example.test
-good2.example.test
-bad.example.test
+good1.example.test ansible_host=$IP
+good2.example.test ansible_host=$IP
+bad.example.test ansible_host=$IP ansible_port=1
+
+[lab:vars]
+$(sed '1,/:vars\]$/d' "$DT_INV")
 INI
 IARGS=(-i "$INV" lab -Z)
+HI='sleep 0.5; echo hi'  # long enough for the footer to show it running
 
 on_tty() {
     script -qec "$(printf '%q ' "$@")" /dev/null | tr -d '\r'
@@ -58,7 +64,7 @@ lacks() { [[ "$1" != *"$2"* ]] && echo yes || echo no; }
 plain() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' <<< "$1"; }
 
 # --- parallel run on a tty: footer drawn, then the final status line ---
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -j 1 --pretty -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -j 1 --pretty -- "$HI")"
 check "--pretty hides the cursor and draws the footer" "$(has "$out" "$HIDE")" "$out"
 check "-j 1 shows the other hosts as waiting" "$(has "$out" "waiting: ")" "$out"
 check "footer shows a running host with its elapsed time" \
@@ -71,31 +77,31 @@ check "cursor restored at the end" "$(has "$out" "$SHOW")" "$out"
 check "--pretty implies --color" "$(has "$out" $'\e[32mgood1.example.test\e[0m')" "$out"
 
 # --- serial, --follow and copy get the footer too ---
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -X --pretty -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -X --pretty -- "$HI")"
 check "serial --pretty draws the footer" "$(has "$out" "waiting: ")" "$out"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -f --pretty -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -f --pretty -- "$HI")"
 check "--follow --pretty works (no --color clash)" "$( [[ "$out" == *"$HIDE"* && "$out" == *"good1.example.test: hi"* ]] && echo yes || echo no)" "$out"
 echo data > "$LOCAL_TMP/src.txt"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" copy "${IARGS[@]}" -P --pretty "$LOCAL_TMP/src.txt" "$LOCAL_TMP/dst.txt")"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" copy "${IARGS[@]}" -P --pretty "$LOCAL_TMP/src.txt" /tmp/dst.txt)"
 check "copy --pretty draws the footer and final line" "$( [[ "$out" == *"$HIDE"* && "$out" == *"pew: done in"* ]] && echo yes || echo no)" "$out"
 
 # --- off when not a terminal, or for --dry-run ---
-out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${IARGS[@]}" -P --pretty -- echo hi 2>&1)"
+out="$(HOME="$FAKE_HOME" "$DT_PEW" run "${IARGS[@]}" -P --pretty -- "$HI" 2>&1)"
 check "--pretty is a no-op when piped" "$( [[ "$out" != *$'\e['* && "$out" != *"done in"* ]] && echo yes || echo no)" "$out"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -n --pretty -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -n --pretty -- "$HI")"
 check "--pretty does nothing for --dry-run" "$(lacks "$out" "$HIDE")" "$out"
 
 # --- ~/.pewrc pretty=yes, --no-pretty, pez ---
 echo "pretty=yes" > "$FAKE_HOME/.pewrc"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -- "$HI")"
 check "~/.pewrc pretty=yes turns the footer on" "$(has "$out" "$HIDE")" "$out"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P --no-pretty -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P --no-pretty -- "$HI")"
 check "--no-pretty overrides ~/.pewrc pretty=yes" "$(lacks "$out" "$HIDE")" "$out"
 printf 'pretty=yes\npretty_style=emoji\n' > "$FAKE_HOME/.pewrc"
-out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -- echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$DT_PEW" run "${IARGS[@]}" -P -- "$HI")"
 check "pretty_style=emoji uses emoji" "$(has "$out" "✅ 2 ok")" "$out"
 rm -f "$FAKE_HOME/.pewrc"
-out="$(HOME="$FAKE_HOME" on_tty "$BIN/pez" -i "$INV" lab echo hi)"
+out="$(HOME="$FAKE_HOME" on_tty "$BIN/pez" -i "$INV" lab "$HI")"
 check "pez turns --pretty on" "$( [[ "$out" == *"$HIDE"* && "$out" == *"pez: done in"* ]] && echo yes || echo no)" "$out"
 
 dt::summary

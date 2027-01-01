@@ -6,59 +6,81 @@
 # by default as pez, off again with --no-only-up; and the --pretty scan
 # footer with its final line.
 #
-# No containers needed: a fake ssh on PATH runs each "remote" command
-# locally and plays the down hosts itself, and script(1) gives pew a
-# pseudo-terminal for the --pretty checks.
+# One container under all the names, so ssh gives its own reasons: refused
+# is a port nothing listens on, auth a user that doesn't exist, hang a port
+# that accepts and then says nothing, and router a user whose login shell
+# has no `true`. script(1) gives pew a pseudo-terminal for --pretty.
 set -u  # NOT pipefail: echo "$x" | grep -q early-exits on a match, SIGPIPE-killing echo,
         # which pipefail then reports as pipeline failure even though grep matched.
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib.sh
 
+CONTAINERS=()
 LOCAL_TMP="/tmp/pew-only-up-test-$$"
 FAKE_HOME="$LOCAL_TMP/fakehome"
 BIN="$LOCAL_TMP/bin"
-trap 'rm -rf "$LOCAL_TMP"' EXIT
+cleanup() {
+    dt::cleanup "${CONTAINERS[@]}"
+    rm -rf "$LOCAL_TMP"
+}
+trap cleanup EXIT
 mkdir -p "$FAKE_HOME" "$BIN"
 ln -s "$DT_PEW" "$BIN/pez"
 
-cat > "$BIN/ssh" <<'SSH'
+dt::log "bringing up one ubuntu ssh container..."
+UBUNTU="$(dt::up ubuntu-latest-ssh.toml)" || exit 1
+CONTAINERS+=("$UBUNTU")
+
+DT_INV="$(dt::generate_inventory)"
+eval "$(dt::activate_cmd)"
+HOST="$(dt::inventory_name "$UBUNTU" "$DT_INV")" || exit 1
+IP="$(awk -v h="$HOST" '$1 == h { sub("ansible_host=", "", $2); print $2; exit }' "$DT_INV")"
+
+# The router's login shell, and the port that never answers.
+cat > "$LOCAL_TMP/setup.sh" <<'SETUP'
+set -e
+cat > /usr/local/bin/routersh <<'SHELL'
 #!/bin/bash
-# Skip ssh options (logging the -o ones), take the first non-option as
-# the host, run the rest.
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -o) echo "$2" >> "${FAKE_SSH_LOG:-/dev/null}"; shift 2;;
-        -p|-l|-i|-F) shift 2;; -*) shift;; *) host="${1#*@}"; shift; break;;
-    esac
-done
-case "$host" in
-    refused.example.test)
-        echo "ssh: connect to host refused.example.test port 22: Connection refused" >&2; exit 255;;
-    auth.example.test)
-        echo "me@auth.example.test: Permission denied (publickey)." >&2; exit 255;;
-    hang.example.test) exec sleep 30;;
-    router.example.test) [ "$*" = true ] && { echo "bad command name true"; exit 1; };;
-esac
-sleep 0.3
-eval "$*"
-SSH
-chmod +x "$BIN/ssh"
-export PATH="$BIN:$PATH"
+# sshd runs `routersh -c <its ForceCommand>`; what was asked for is in
+# $SSH_ORIGINAL_COMMAND.
+[ "${SSH_ORIGINAL_COMMAND:-}" = true ] && { echo "bad command name true"; exit 1; }
+exec /bin/bash "$@"
+SHELL
+chmod 755 /usr/local/bin/routersh
+useradd -m -s /usr/local/bin/routersh router
+install -d -m 700 -o router -g router /home/router/.ssh
+install -m 600 -o router -g router /home/testuser/.ssh/authorized_keys /home/router/.ssh/
+setsid python3 -c '
+import socket, time
+s = socket.create_server(("", 2222))
+open("/tmp/listening", "w")
+held = []
+while True: held.append(s.accept())
+' > /dev/null 2>&1 < /dev/null &
+for _ in $(seq 50); do [ -e /tmp/listening ] && exit 0; sleep 0.1; done
+echo "nothing listening on port 2222" >&2
+exit 1
+SETUP
+dt::run_mailslot_script "$UBUNTU" "$LOCAL_TMP/setup.sh" || { dt::fail "container setup"; dt::summary; exit 1; }
 
 INV="$LOCAL_TMP/inventory.ini"
-cat > "$INV" <<'INI'
+cat > "$INV" <<INI
 [lab]
 good1.example.test
 good2.example.test
-router.example.test
-refused.example.test
-auth.example.test
+router.example.test ansible_user=router
+refused.example.test ansible_port=1
+auth.example.test ansible_user=nobody-here
 [slow]
 good1.example.test
-hang.example.test
+hang.example.test ansible_port=2222
 [dead]
 refused.example.test
 auth.example.test
+
+[all:vars]
+ansible_host=$IP
+$(sed '1,/:vars\]$/d' "$DT_INV")
 INI
 
 on_tty() {
@@ -75,9 +97,7 @@ lacks() { [[ "$1" != *"$2"* ]] && echo yes || echo no; }
 plain() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' <<< "$1"; }
 
 # --- run -u: down hosts dropped with reasons, the rest run, exit 0 ---
-export FAKE_SSH_LOG="$LOCAL_TMP/ssh-opts.log"
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" lab -Z -u -- echo hi 2>&1)"; rc=$?
-unset FAKE_SSH_LOG
 check "-u: exit 0 with hosts down" "$( [ $rc -eq 0 ] && echo yes || echo no)" "$out"
 check "-u: warning names down hosts with reasons" \
     "$(has "$out" "warning: 2/5 host(s) down, skipped: auth.example.test (auth), refused.example.test (refused)")" "$out"
@@ -85,9 +105,8 @@ check "-u: warning names down hosts with reasons" \
 check "-u: up hosts ran" "$( [[ "$out" == *"good1.example.test : hi"* && "$out" == *"good2.example.test : hi"* ]] && echo yes || echo no)" "$out"
 check "-u: a host whose true fails (not 255) is up" "$(has "$out" "router.example.test: hi")" "$out"
 check "-u: down hosts never run the command" "$(lacks "$out" "refused.example.test :")" "$out"
-check "-u: probes use BatchMode and ConnectTimeout" \
-    "$(grep -q BatchMode=yes "$LOCAL_TMP/ssh-opts.log" && grep -q ConnectTimeout=10 "$LOCAL_TMP/ssh-opts.log" && echo yes || echo no)" \
-    "$(cat "$LOCAL_TMP/ssh-opts.log")"
+out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" lab -Z -u --debug -- echo hi 2>&1)"
+check "-u: probes use BatchMode and ConnectTimeout" "$(has "$out" "ssh -o BatchMode=yes -o ConnectTimeout=10 ")" "$out"
 
 # --- failures among up hosts still count, against the up total ---
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" lab -Z -X -u -- 'test {} != good1.example.test' 2>&1)"; rc=$?
@@ -100,10 +119,10 @@ check "-u: all down is an error" "$( [ $rc -eq 1 ] && [[ "$out" == *"error: --on
 
 # --- --up-timeout ---
 start=$(date +%s.%N)
-out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" slow -Z -u --up-timeout 1 -- echo hi 2>&1)"; rc=$?
+out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" slow -Z -u --up-timeout 2 -- echo hi 2>&1)"; rc=$?
 took=$(echo "$(date +%s.%N) - $start" | bc)
 check "--up-timeout: hung host is down (timeout)" "$(has "$out" "hang.example.test (timeout)")" "$out"
-check "--up-timeout 1 doesn't wait for the 30s hang" "$( (( $(echo "$took < 8" | bc) )) && echo yes || echo no)" "took ${took}s: $out"
+check "--up-timeout 2 doesn't wait for the default 10s" "$( (( $(echo "$took < 9" | bc) ))&& echo yes || echo no)" "took ${took}s: $out"
 out="$(HOME="$FAKE_HOME" "$DT_PEW" run -i "$INV" lab -u --up-timeout 0 -- true 2>&1)"; rc=$?
 check "--up-timeout 0 is rejected" "$( [ $rc -eq 1 ] && [[ "$out" == *"must be more than 0"* ]] && echo yes || echo no)" "$out"
 
@@ -115,7 +134,7 @@ check "-v reports the up count" "$(has "$out" "--only-up: 3/5 host(s) up in")" "
 
 # --- copy -u ---
 echo data > "$LOCAL_TMP/src.txt"
-out="$(HOME="$FAKE_HOME" "$DT_PEW" copy -i "$INV" lab -Z -u "$LOCAL_TMP/src.txt" "$LOCAL_TMP/dst.txt" 2>&1)"; rc=$?
+out="$(HOME="$FAKE_HOME" "$DT_PEW" copy -i "$INV" lab -Z -u "$LOCAL_TMP/src.txt" dst.txt 2>&1)"; rc=$?
 check "copy -u: skips down hosts, exit 0" "$( [ $rc -eq 0 ] && [[ "$out" == *"2/5 host(s) down"* && "$out" == *"good1.example.test"*"copied"* ]] && echo yes || echo no)" "$out"
 
 # --- pez: on by default, --no-only-up turns it off ---
